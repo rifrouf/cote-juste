@@ -9,7 +9,7 @@ import time
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
-from predictor import backtest, model, schedule
+from predictor import backtest, model, odds_api, schedule
 from predictor.config import LEAGUES, NEWS_DAYS, SITE_DATA_DIR, UPCOMING_DAYS, history_seasons
 from predictor.data import FootballDataClient, Match, Odds3
 from predictor.market import blend, implied_pair, implied_probabilities, margin
@@ -179,11 +179,24 @@ def build(skip_backtest: bool = False, with_news: bool = True, with_schedule: bo
             }
         )
 
+    # Odds of French-licensed bookmakers (only when ODDS_API_KEY is set; cached once a day).
+    french = odds_api.fetch()
+    teams_by_league = {
+        lg: {m.home for m in history[lg][-400:]} | {m.away for m in history[lg][-400:]} for lg in ratings
+    }
+    french_count = odds_api.attach(matches_out, french, teams_by_league) if french.get("leagues") else 0
+
     generated_at = datetime.now(timezone.utc).isoformat()
     payload = {
         "generated_at": generated_at,
         "weights": {"model_1x2": w_1x2, "model_ou25": w_ou},
         "leagues": {code: {"name": name, "flag": flag} for code, (name, flag) in LEAGUES.items()},
+        "french_odds": {
+            "fetched_at": french.get("fetched_at"),
+            "remaining_credits": french.get("remaining"),
+            "errors": french.get("errors", []),
+            "leagues": sorted((french.get("leagues") or {}).keys()),
+        },
         "matches": matches_out,
     }
     (SITE_DATA_DIR / "predictions.json").write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
@@ -208,6 +221,9 @@ def build(skip_backtest: bool = False, with_news: bool = True, with_schedule: bo
         "matches": len(matches_out),
         "leagues": len(ratings),
         "matches_with_odds": sum(1 for m in matches_out if m["market"]),
+        "matches_with_french_odds": french_count,
+        "odds_api_remaining": french.get("remaining"),
+        "odds_api_errors": french.get("errors", []),
         "unmatched_teams": unmatched_teams,
         "news_requests_failed": news.failures if news else None,
         "duration_seconds": round(time.time() - started, 1),

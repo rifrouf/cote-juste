@@ -188,6 +188,7 @@ def test_build_writes_site_data_offline(tmp_path, monkeypatch) -> None:
     duplicate = Match("F1", now + timedelta(days=1, hours=1), "T00", "T11")
     monkeypatch.setattr(build.schedule, "upcoming", lambda known, start, days: ([espn_only, duplicate], []))
     monkeypatch.setattr(build, "FootballDataClient", FakeClient)
+    monkeypatch.setattr(build.odds_api, "fetch", lambda: {})
     monkeypatch.setattr(build, "SITE_DATA_DIR", tmp_path)
     monkeypatch.setattr(build, "_uk_naive_now", lambda: now)
     monkeypatch.setattr(build, "history_seasons", lambda: ["2425", "2526"])

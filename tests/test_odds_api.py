@@ -1,0 +1,103 @@
+"""The Odds API integration: parsing, quota/cache rules, attaching to matches (no network)."""
+
+from __future__ import annotations
+
+import json
+from datetime import datetime, timezone
+
+import httpx
+
+from predictor import odds_api
+
+EVENT = {
+    "id": "abc",
+    "sport_key": "soccer_france_ligue_one",
+    "commence_time": "2026-12-05T16:15:00Z",
+    "home_team": "Lille OSC",
+    "away_team": "AJ Auxerre",
+    "bookmakers": [
+        {"key": "winamax_fr", "title": "Winamax", "markets": [
+            {"key": "h2h", "last_update": "2026-12-01T14:00:00Z", "outcomes": [
+                {"name": "Lille OSC", "price": 1.62}, {"name": "AJ Auxerre", "price": 5.6}, {"name": "Draw", "price": 4.1}]},
+            {"key": "totals", "outcomes": [
+                {"name": "Over", "price": 1.85, "point": 2.5}, {"name": "Under", "price": 1.95, "point": 2.5},
+                {"name": "Over", "price": 3.1, "point": 3.5}]},
+        ]},
+        {"key": "betclic_fr", "title": "Betclic", "markets": [
+            {"key": "h2h", "outcomes": [
+                {"name": "Lille OSC", "price": 1.6}, {"name": "AJ Auxerre", "price": 5.9}, {"name": "Draw", "price": 4.0}]}]},
+        {"key": "pinnacle", "title": "Pinnacle", "markets": []},
+    ],
+}
+
+
+def test_parse_event_reads_1x2_and_totals_25_only() -> None:
+    ev = odds_api.parse_event(EVENT)
+    assert set(ev["books"]) == {"winamax_fr", "betclic_fr"}
+    wina = ev["books"]["winamax_fr"]
+    assert (wina["home"], wina["draw"], wina["away"]) == (1.62, 4.1, 5.6)
+    assert (wina["over25"], wina["under25"]) == (1.85, 1.95)
+    assert "over25" not in ev["books"]["betclic_fr"]
+
+
+class FakeApi:
+    def __init__(self, remaining: int = 100, status: int = 200) -> None:
+        self.calls: list[str] = []
+        self.remaining = remaining
+        self.status = status
+
+    def __call__(self, url, params, headers, timeout):
+        self.calls.append(url)
+        assert headers == {"x-api-key": "k"} and params["markets"] == "h2h,totals"
+        assert params["bookmakers"] == "winamax_fr,betclic_fr,unibet_fr,pmu_fr,netbet_fr"
+        self.remaining -= 2
+        body = [EVENT] if "ligue_one" in url else []
+        return httpx.Response(self.status, json=body, headers={"x-requests-remaining": str(self.remaining)},
+                              request=httpx.Request("GET", url))
+
+
+def test_fetch_respects_quota_and_daily_cache(tmp_path, monkeypatch) -> None:
+    cache = tmp_path / "odds.json"
+    api = FakeApi(remaining=5)  # enough for 2 leagues only (2 credits each)
+    monkeypatch.setattr(httpx, "get", api)
+    monkeypatch.delenv("ODDS_API_LEAGUES", raising=False)
+    afternoon = datetime(2026, 12, 1, 15, 0, tzinfo=timezone.utc)
+
+    first = odds_api.fetch(api_key="k", now=afternoon, force=False, cache_path=cache)
+    assert len(api.calls) == 2 and "quota épuisé : récupération arrêtée" in first["errors"]
+    assert "F1" in first["leagues"] and json.loads(cache.read_text(encoding="utf-8"))["fetched_at"]
+
+    # Same day, later run: served from cache, no request spent.
+    again = odds_api.fetch(api_key="k", now=datetime(2026, 12, 1, 20, 0, tzinfo=timezone.utc), force=False,
+                           cache_path=cache)
+    assert len(api.calls) == 2 and again["fetched_at"] == first["fetched_at"]
+    # Next morning (before 14:00 UTC): still cached; next afternoon: refreshed.
+    odds_api.fetch(api_key="k", now=datetime(2026, 12, 2, 6, 0, tzinfo=timezone.utc), force=False, cache_path=cache)
+    assert len(api.calls) == 2
+
+
+def test_fetch_without_key_does_nothing(tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr(httpx, "get", lambda *a, **k: (_ for _ in ()).throw(AssertionError("no call")))
+    assert odds_api.fetch(api_key="", cache_path=tmp_path / "none.json") == {}
+
+
+def test_rejected_key_keeps_previous_odds(tmp_path, monkeypatch) -> None:
+    cache = tmp_path / "odds.json"
+    cache.write_text(json.dumps({"fetched_at": "2026-11-29T15:00:00+00:00", "leagues": {"F1": []}}), encoding="utf-8")
+    monkeypatch.setattr(httpx, "get", FakeApi(status=401))
+    out = odds_api.fetch(api_key="k", now=datetime(2026, 12, 1, 15, 0, tzinfo=timezone.utc), force=False,
+                         cache_path=cache)
+    assert out["leagues"] == {"F1": []} and out["errors"] == ["clé API refusée"]
+
+
+def test_attach_maps_names_and_checks_kickoff() -> None:
+    odds = {"fetched_at": "2026-12-01T15:00:00+00:00", "leagues": {"F1": [odds_api.parse_event(EVENT)]}}
+    matches = [
+        {"league": "F1", "home": "Lille", "away": "Auxerre", "kickoff": "2026-12-05T16:15:00+00:00"},
+        {"league": "F1", "home": "Lille", "away": "Auxerre", "kickoff": "2027-03-05T16:15:00+00:00"},  # other leg
+        {"league": "F1", "home": "Lens", "away": "Nantes", "kickoff": "2026-12-05T18:00:00+00:00"},
+    ]
+    n = odds_api.attach(matches, odds, {"F1": {"Lille", "Auxerre", "Lens", "Nantes"}})
+    assert n == 1
+    assert matches[0]["french_odds"]["books"]["Winamax"]["home"] == 1.62
+    assert "french_odds" not in matches[1] and "french_odds" not in matches[2]

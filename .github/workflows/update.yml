@@ -43,6 +43,11 @@ jobs:
           restore-keys: football-data-
 
       - name: Calculer les prédictions
+        env:
+          # Free key from the-odds-api.com, stored in Settings > Secrets and variables > Actions.
+          ODDS_API_KEY: ${{ secrets.ODDS_API_KEY }}
+          # Manual "Run workflow" forces a fresh odds fetch (costs 16 credits of the 500/month).
+          ODDS_API_FORCE: ${{ github.event_name == 'workflow_dispatch' && '1' || '' }}
         run: python -m predictor.build
 
       - uses: actions/configure-pages@v5

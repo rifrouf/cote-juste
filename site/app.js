@@ -8,7 +8,23 @@ const DEFAULT_SETTINGS = {
   kellyFraction: 0.25,    // quarter Kelly
   maxStakePct: 0.02,      // never more than 2 % of bankroll on one bet
   monthlyLossLimit: 50,   // €
+  books: ["Winamax", "Betclic", "Unibet", "PMU", "NetBet"],  // French bookmakers the user can bet with
 };
+const FR_BOOKS = ["Winamax", "Betclic", "Unibet", "PMU", "NetBet"];
+const FR_MARKETS = ["home", "draw", "away", "over25", "under25"];
+
+/* Best price among the French bookmakers the user selected: {odds, book} or null. */
+function bestFr(m, key) {
+  const books = m.french_odds?.books;
+  if (!books) return null;
+  let best = null;
+  for (const [book, row] of Object.entries(books)) {
+    if (!state.settings.books.includes(book)) continue;
+    const o = row[key];
+    if (o > 1 && (!best || o > best.odds)) best = { odds: o, book };
+  }
+  return best;
+}
 
 const MARKETS = [
   { key: "home", label: "1 · Victoire domicile", short: "1", hint: "domicile" },
@@ -244,7 +260,14 @@ function matchCard(m, k) {
   if (m.divergence != null && m.divergence >= 0.1) flags.push(`<span class="badge info">modèle ≠ marché</span>`);
   if (!m.market) flags.push(`<span class="badge">cotes à venir · modèle seul</span>`);
   if (m.known_teams && !(m.known_teams[0] && m.known_teams[1])) flags.push(`<span class="badge">équipe peu connue</span>`);
-  const cell = (lbl, key) => `<div class="cell"><div class="lbl">${lbl}</div><div class="p num">${pct(p[key])}</div><div class="min">min <b class="num">${odd(minOdds(p[key]))}</b></div></div>`;
+  const cell = (lbl, key) => {
+    const fr = bestFr(m, key);
+    const ok = fr && p[key] * fr.odds - 1 >= state.settings.minEdge;
+    const frLine = fr ? `<div class="min ${ok ? "pos" : ""}">${ok ? "✅ " : ""}${esc(fr.book)} <b class="num">${odd(fr.odds)}</b></div>` : "";
+    return `<div class="cell"><div class="lbl">${lbl}</div><div class="p num">${pct(p[key])}</div><div class="min">min <b class="num">${odd(minOdds(p[key]))}</b></div>${frLine}</div>`;
+  };
+  const frValue = FR_MARKETS.some((k) => { const fr = bestFr(m, k); return fr && p[k] * fr.odds - 1 >= state.settings.minEdge; });
+  if (frValue) flags.unshift(`<span class="pill">✅ value chez vos bookmakers</span>`);
   return `<article class="card match" data-match="${esc(m.id)}">
     <div class="match-head"><span>${esc(leagueLabel(m.league))}</span><span class="num">${k.getTime() <= Date.now() ? "commencé · " : ""}${fmtTime.format(k)}</span></div>
     <div class="teams"><span>${esc(m.home)}</span><span class="vs">vs</span><span class="away">${esc(m.away)}</span></div>
@@ -323,6 +346,8 @@ function detailHtml(m) {
       <div id="addBet"></div>
     </div>
 
+    ${frOddsBlock(m)}
+
     <h3>Modèle vs marché</h3>
     <div class="card">${cmp}</div>
 
@@ -352,6 +377,33 @@ const MODE_HELP = {
   boost: "Tapez la cote <b>boostée</b>. Les boosts sont souvent les seuls paris FDJ à espérance positive : vérifiez-les tous.",
   freebet: "Freebet : la mise n'est pas rendue si vous gagnez. Le bon choix maximise la <b>conversion</b> = probabilité × (cote − 1), en général sur des cotes de 3 à 6.",
 };
+
+function frOddsBlock(m) {
+  const fo = m.french_odds;
+  if (!fo) return "";
+  const rows = FR_MARKETS.map((key) => {
+    const p = m.prob[key];
+    if (p == null) return "";
+    const fr = bestFr(m, key);
+    if (!fr) return "";
+    const ev = p * fr.odds - 1;
+    const ok = ev >= state.settings.minEdge;
+    const others = Object.entries(fo.books)
+      .filter(([b, r]) => state.settings.books.includes(b) && r[key] && b !== fr.book)
+      .map(([b, r]) => `${esc(b)} ${odd(r[key])}`).join(" · ");
+    const mk = MARKETS.find((x) => x.key === key);
+    return `<tr><td><b>${esc(mk.short)}</b><div class="muted" style="font-size:11px">${others || "&nbsp;"}</div></td>
+      <td class="num">${odd(minOdds(p))}</td>
+      <td class="num"><b>${odd(fr.odds)}</b><div class="muted" style="font-size:11px">${esc(fr.book)}</div></td>
+      <td class="verdict ${ok ? "good" : ev > 0 ? "" : "bad"}">${ok ? "✅" : ev > 0 ? "≈" : "❌"} ${signedPct(ev)}${ok ? `<br><button class="mini" data-frbet="${key}" data-book="${esc(fr.book)}" data-odds="${fr.odds}">+ suivi ${eur(stakeFor(p, fr.odds))}</button>` : ""}</td></tr>`;
+  }).join("");
+  if (!rows) return "";
+  const when = fo.fetched_at ? fmtShort.format(new Date(fo.fetched_at)) : "";
+  return `<h3>Cotes de vos bookmakers</h3>
+    <div class="card" style="padding:8px 10px"><table class="markets">
+      <tr><th>Issue</th><th>Min</th><th>Meilleure</th><th></th></tr>${rows}</table>
+      <p class="muted small" style="margin:8px 0 0">Relevé du ${esc(when)} : les cotes bougent, vérifiez-la sur le site avant de parier. Bookmakers choisis dans Réglages.</p></div>`;
+}
 
 function updateVerdicts(m) {
   const sheet = $("#sheet");
@@ -438,6 +490,24 @@ function openDetail(id) {
       sheet.querySelectorAll("[data-mode]").forEach((b) => b.classList.toggle("active", b === modeBtn));
       return updateVerdicts(m);
     }
+    const frBtn = e.target.closest("[data-frbet]");
+    if (frBtn) {
+      const market = frBtn.dataset.frbet;
+      const o = parseFloat(frBtn.dataset.odds);
+      const p = m.prob[market];
+      const raw = prompt(`Mise chez ${frBtn.dataset.book} à ${odd(o)} (€)`, stakeFor(p, o).toFixed(2));
+      const stake = parseFloat(String(raw ?? "").replace(",", "."));
+      if (!(stake > 0)) return;
+      state.bets.unshift({
+        id: `${Date.now()}`, matchId: m.id, league: m.league, kickoff: m.kickoff, home: m.home, away: m.away,
+        market, label: MARKETS.find((x) => x.key === market).label, book: frBtn.dataset.book,
+        odds: o, stake, prob: p, ev: p * o - 1, status: "pending", createdAt: new Date().toISOString(),
+      });
+      store.set("bets", state.bets);
+      frBtn.textContent = "Ajouté ✓";
+      frBtn.disabled = true;
+      return;
+    }
     const comboBtn = e.target.closest("[data-combo]");
     if (comboBtn) {
       toggleComboLeg(m, comboBtn.dataset.combo, parseFloat(comboBtn.dataset.odds));
@@ -523,10 +593,45 @@ function comboBlock() {
   </div>`;
 }
 
+function frPicks() {
+  const out = [];
+  const now = Date.now();
+  for (const m of state.data.matches) {
+    if (!m.french_odds || new Date(m.kickoff).getTime() <= now) continue;
+    for (const key of FR_MARKETS) {
+      const p = m.prob[key];
+      const fr = bestFr(m, key);
+      if (!p || !fr) continue;
+      const ev = p * fr.odds - 1;
+      if (ev >= state.settings.minEdge) out.push({ m, key, p, fr, ev });
+    }
+  }
+  return out.sort((a, b) => b.ev - a.ev);
+}
+
 function viewPicks() {
   const cands = pickCandidates();
   const minEdge = state.settings.minEdge;
-  let html = limitBanner() + `<div class="notice info small">
+  const fr = frPicks();
+  const frInfo = state.data.french_odds;
+  let frHtml = "";
+  if (frInfo?.fetched_at) {
+    frHtml = `<h2>✅ Chez vos bookmakers</h2>` + (fr.length
+      ? fr.map((c) => {
+          const mk = MARKETS.find((x) => x.key === c.key);
+          return `<article class="card pick" data-match="${esc(c.m.id)}">
+            <div><div class="match-head"><span>${esc(leagueLabel(c.m.league))} · ${fmtShort.format(new Date(c.m.kickoff))}</span></div>
+              <div style="font-weight:650;margin:3px 0">${esc(c.m.home)} – ${esc(c.m.away)}</div>
+              <div class="small">${esc(mk.label)} · proba ${pct(c.p)}${c.m.market ? "" : " · modèle seul"}</div></div>
+            <div class="side"><div class="pill">${esc(c.fr.book)} ${odd(c.fr.odds)}</div>
+              <div class="num" style="font-weight:750;margin-top:4px">${signedPct(c.ev)}</div>
+              <div class="muted small">min ${odd(minOdds(c.p))} · mise ${eur(stakeFor(c.p, c.fr.odds))}</div></div>
+          </article>`;
+        }).join("")
+      : `<div class="card small muted">Aucune cote au-dessus du minimum chez vos bookmakers (relevé du ${fmtShort.format(new Date(frInfo.fetched_at))}). C'est fréquent : ne pas parier est alors le bon choix.</div>`);
+    if (frInfo.errors?.length) frHtml += `<p class="muted small">Relevé incomplet : ${esc(frInfo.errors.join(", "))}.</p>`;
+  }
+  let html = limitBanner() + frHtml + `<h2>À vérifier sur ParionsSport</h2><div class="notice info small">
     <b>Où regarder en priorité.</b> Issues pour lesquelles d'autres bookmakers paient déjà au moins la cote juste. Si la cote FDJ dépasse la « min FDJ », c'est un ✅. Les autres matchs ont rarement de la valeur à la FDJ.</div>`;
   if (!cands.length) {
     html += `<div class="empty">Aucune piste pour l'instant.<br><span class="small">Les cotes du marché sont publiées vers le mardi et le vendredi.</span></div>`;
@@ -585,7 +690,7 @@ function viewJournal() {
       <div class="match-head"><span>${b.league ? esc(leagueLabel(b.league)) + " · " : ""}${fmtShort.format(new Date(b.kickoff))}</span><span>${status}${b.score ? ` · ${esc(b.score)}` : ""}</span></div>
       <div style="font-weight:650;margin:4px 0">${title}</div>
       <div class="row small" style="justify-content:space-between">
-        <span>${esc(b.label)} @ <b class="num">${odd(b.odds)}</b> · ${b.freebet ? "freebet" : "mise"} ${eur(b.stake)}</span>
+        <span>${esc(b.label)} @ <b class="num">${odd(b.odds)}</b>${b.book ? ` (${esc(b.book)})` : ""} · ${b.freebet ? "freebet" : "mise"} ${eur(b.stake)}</span>
         <span class="num ${pr > 0 ? "pos" : pr < 0 ? "neg" : ""}">${b.status === "pending" ? `EV ${signedPct(b.ev || 0)}` : eur(pr)}</span>
       </div>
       <div class="row" style="margin-top:8px">
@@ -697,6 +802,11 @@ function viewSettings() {
       <label class="field"><span>Limite de perte mensuelle (€, 0 = aucune)</span><input type="number" min="0" step="5" data-setting="monthlyLossLimit" value="${s.monthlyLossLimit}"></label>
       <p class="muted small">Pas de martingale : la mise ne dépend jamais des pertes précédentes.</p>
     </div>
+    <h2>Mes bookmakers</h2>
+    <div class="card">
+      <p class="small muted" style="margin-top:0">Cotes récupérées automatiquement une fois par jour. Cochez seulement ceux où vous avez un compte. ParionsSport (FDJ) : à saisir à la main, aucune source autorisée ne fournit ses cotes.</p>
+      ${FR_BOOKS.map((b) => `<label class="row" style="padding:6px 0"><input type="checkbox" data-book="${b}" ${s.books.includes(b) ? "checked" : ""}> ${b}</label>`).join("")}
+    </div>
     <h2>Installer l'application</h2>
     <div class="card small">
       <p><b>Android (Chrome)</b> : menu ⋮ → « Ajouter à l'écran d'accueil » / « Installer l'application ».</p>
@@ -774,6 +884,14 @@ document.addEventListener("click", (e) => {
 });
 
 document.addEventListener("change", (e) => {
+  const book = e.target.dataset?.book;
+  if (book && e.target.type === "checkbox") {
+    const set = new Set(state.settings.books);
+    if (e.target.checked) set.add(book); else set.delete(book);
+    state.settings.books = FR_BOOKS.filter((b) => set.has(b));
+    store.set("settings", state.settings);
+    return;
+  }
   const key = e.target.dataset?.setting;
   if (key) {
     const v = parseFloat(e.target.value);

@@ -65,6 +65,16 @@ Ensuite tout est automatique : GitHub recalcule les prédictions chaque jour à 
 
 À savoir : sur un compte gratuit, la page est publique. Elle ne contient que des prédictions ; vos paris restent sur votre téléphone.
 
+## Cotes automatiques Winamax, Betclic, Unibet, PMU, NetBet (optionnel, gratuit)
+
+Les cotes de ces opérateurs agréés ANJ viennent de [The Odds API](https://the-odds-api.com), dont l'offre gratuite donne 500 crédits par mois. ParionsSport n'est disponible dans aucune API : ses cotes restent à saisir.
+
+1. Créez une clé gratuite sur the-odds-api.com (bouton *Get API key*, offre *Starter / Free*). La clé arrive par email.
+2. Sur GitHub : **Settings → Secrets and variables → Actions → New repository secret**. Nom : `ODDS_API_KEY`, valeur : la clé.
+3. Onglet **Actions** → « Mise à jour des prédictions » → **Run workflow**.
+
+Budget : 8 championnats × 2 marchés (1N2, ±2,5 buts) une fois par jour (relevé de l'après-midi), soit environ 480 crédits par mois. Chaque *Run workflow* manuel force un nouveau relevé et coûte 16 crédits. Le relevé s'arrête de lui-même avant d'épuiser le quota. Pour changer les championnats, ajoutez dans le workflow la variable `ODDS_API_LEAGUES` (ex. `F1,E0,SP1,I1,D1`) : moins de ligues, c'est aussi moins de crédits. Dans l'app, cochez dans **Réglages → Mes bookmakers** ceux où vous avez un compte.
+
 ## Utilisation sur le PC
 
 ```powershell
@@ -99,6 +109,7 @@ predictor/
   backtest.py  backtest walk-forward, calibration, stratégies
   news.py      actualités Google News RSS, détection des absences
   schedule.py  calendrier ESPN des 8 prochains jours + rapprochement des noms d'équipes
+  odds_api.py  cotes Winamax/Betclic/Unibet/PMU/NetBet (The Odds API, quota et cache)
   build.py     orchestre tout et écrit site/data/*.json
   icons.py     génère les icônes de l'app
 site/          application web (HTML/CSS/JS sans dépendance, installable, hors-ligne)
