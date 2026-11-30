@@ -213,7 +213,7 @@ function matchCard(m, k) {
   const absences = [...(m.news?.home || []), ...(m.news?.away || [])].filter((n) => n.absence_flag).length;
   if (absences) flags.push(`<span class="badge">📰 ${absences} info${absences > 1 ? "s" : ""} absence</span>`);
   if (m.divergence != null && m.divergence >= 0.1) flags.push(`<span class="badge info">modèle ≠ marché</span>`);
-  if (!m.market) flags.push(`<span class="badge">sans cote marché</span>`);
+  if (!m.market) flags.push(`<span class="badge">cotes à venir · modèle seul</span>`);
   if (m.known_teams && !(m.known_teams[0] && m.known_teams[1])) flags.push(`<span class="badge">équipe peu connue</span>`);
   const cell = (lbl, key) => `<div class="cell"><div class="lbl">${lbl}</div><div class="p num">${pct(p[key])}</div><div class="min">min <b class="num">${odd(minOdds(p[key]))}</b></div></div>`;
   return `<article class="card match" data-match="${esc(m.id)}">
@@ -264,7 +264,7 @@ function detailHtml(m) {
       <tr><td>Modèle Dixon-Coles</td><td class="num">${pct(m.model.home)}</td><td class="num">${pct(m.model.draw)}</td><td class="num">${pct(m.model.away)}</td><td class="num">${pct(m.model.over25)}</td></tr>
     </table>
     ${m.divergence >= 0.1 ? `<div class="notice warn small">Le modèle et le marché divergent de ${pct(m.divergence)}. Historiquement le marché a raison plus souvent : cherchez une explication (blessure, rotation, actualité) avant de suivre le modèle.</div>` : ""}`
-    : `<div class="notice warn small">Pas de cote de référence pour ce match : les probabilités viennent du modèle seul (moins fiable).</div>`;
+    : `<div class="notice warn small">Les cotes de référence ne sont pas encore publiées pour ce match (en général le mardi ou le vendredi). En attendant, les probabilités viennent du modèle seul, moins fiable que le marché : soyez plus exigeant sur la cote. Elles seront remplacées automatiquement dès la publication des cotes.</div>`;
 
   const odds = m.odds || {};
   const oddsRow = (name, o) => o ? `<tr><td>${name}</td><td class="num">${odd(o.home)}</td><td class="num">${odd(o.draw)}</td><td class="num">${odd(o.away)}</td></tr>` : "";

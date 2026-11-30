@@ -97,6 +97,7 @@ predictor/
   market.py    cotes ↔ probabilités (méthode power), espérance, Kelly
   backtest.py  backtest walk-forward, calibration, stratégies
   news.py      actualités Google News RSS, détection des absences
+  schedule.py  calendrier ESPN des 8 prochains jours + rapprochement des noms d'équipes
   build.py     orchestre tout et écrit site/data/*.json
   icons.py     génère les icônes de l'app
 site/          application web (HTML/CSS/JS sans dépendance, installable, hors-ligne)
@@ -107,7 +108,7 @@ tests/         tests hors-ligne (données synthétiques)
 ## Limites connues
 
 - **Cotes FDJ** : aucune source gratuite et autorisée ne les fournit, il faut donc les saisir. Le scraping de ParionsSport est exclu.
-- **Matchs à venir** : football-data.co.uk publie les affiches environ deux fois par semaine (mardi et vendredi). En début de semaine, la liste peut être courte.
+- **Matchs à venir** : football-data.co.uk ne publie les affiches (avec cotes) qu'environ deux fois par semaine, le mardi et le vendredi. Les matchs des 8 prochains jours viennent donc aussi du calendrier public d'ESPN : gratuit, sans clé, mais non officiel, donc susceptible de changer. Tant que leurs cotes ne sont pas publiées, ces matchs sont marqués « cotes à venir · modèle seul ». Les noms d'équipes sont rapprochés automatiquement (126/126 matchs vérifiés, aucune erreur) ; un nom inconnu fait ignorer le match plutôt que risquer une confusion.
 - **Actualités** : ce sont des titres de presse filtrés par mots-clés, pas une liste officielle des absents. Google peut limiter les requêtes ; l'app continue alors sans actualités.
 - **Coupes d'Europe et coupes nationales** : non couvertes, puisque la forme est calculée sur le championnat seul.
 - **Basketball** : prévu dans une phase 2, si une source gratuite fiable (avec cotes) est trouvée.

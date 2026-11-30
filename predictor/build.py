@@ -9,7 +9,7 @@ import time
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
-from predictor import backtest, model
+from predictor import backtest, model, schedule
 from predictor.config import LEAGUES, NEWS_DAYS, SITE_DATA_DIR, UPCOMING_DAYS, history_seasons
 from predictor.data import FootballDataClient, Match, Odds3
 from predictor.market import blend, implied_pair, implied_probabilities, margin
@@ -67,7 +67,7 @@ def _h2h(home: str, away: str, played: list[Match], n: int = 5) -> list[dict]:
     ]
 
 
-def build(skip_backtest: bool = False, with_news: bool = True) -> dict:
+def build(skip_backtest: bool = False, with_news: bool = True, with_schedule: bool = True) -> dict:
     started = time.time()
     client = FootballDataClient()
     seasons = history_seasons()
@@ -97,10 +97,27 @@ def build(skip_backtest: bool = False, with_news: bool = True) -> dict:
         except ValueError as exc:
             logger.warning("%s", exc)
 
-    upcoming = [
-        m for m in fixtures
-        if m.league in ratings and now_uk - timedelta(hours=2) <= m.kickoff <= now_uk + timedelta(days=UPCOMING_DAYS)
-    ]
+    window_start, window_end = now_uk - timedelta(hours=2), now_uk + timedelta(days=UPCOMING_DAYS)
+    upcoming = [m for m in fixtures if m.league in ratings and window_start <= m.kickoff <= window_end]
+    sources = {m.key: "football-data" for m in upcoming}
+
+    # Fixtures announced further ahead (no odds yet): model-only until football-data publishes odds.
+    unmatched_teams: list[str] = []
+    if with_schedule:
+        known = {
+            lg: {m.home for m in history[lg][-400:]} | {m.away for m in history[lg][-400:]}
+            for lg in ratings
+        }
+        extra, unmatched_teams = schedule.upcoming(known, now_uk.date(), UPCOMING_DAYS)
+        seen = {(m.league, m.home, m.away) for m in upcoming}
+        for m in extra:
+            if (m.league, m.home, m.away) in seen or not (window_start <= m.kickoff <= window_end):
+                continue
+            seen.add((m.league, m.home, m.away))
+            upcoming.append(m)
+            sources[m.key] = "espn"
+        if unmatched_teams:
+            logger.warning("Unmatched ESPN team names (matches skipped): %s", unmatched_teams)
     upcoming.sort(key=lambda m: (m.kickoff, m.league))
     news = NewsClient() if with_news else None
 
@@ -146,6 +163,7 @@ def build(skip_backtest: bool = False, with_news: bool = True) -> dict:
                     if mkt_1x2 else None
                 ),
                 "reference_source": m.odds_ref_source,
+                "fixture_source": sources.get(m.key, "football-data"),
                 "odds": {
                     "reference": _odds_dict(m.odds_ref),
                     "average": _odds_dict(m.odds_avg),
@@ -189,6 +207,8 @@ def build(skip_backtest: bool = False, with_news: bool = True) -> dict:
         "generated_at": generated_at,
         "matches": len(matches_out),
         "leagues": len(ratings),
+        "matches_with_odds": sum(1 for m in matches_out if m["market"]),
+        "unmatched_teams": unmatched_teams,
         "news_requests_failed": news.failures if news else None,
         "duration_seconds": round(time.time() - started, 1),
     }
@@ -200,10 +220,12 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--skip-backtest", action="store_true", help="reuse site/data/backtest.json if present")
     parser.add_argument("--no-news", action="store_true", help="do not query Google News")
+    parser.add_argument("--no-schedule", action="store_true", help="do not add ESPN fixtures (no odds yet)")
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     logging.getLogger("httpx").setLevel(logging.WARNING)
-    print(json.dumps(build(skip_backtest=args.skip_backtest, with_news=not args.no_news), indent=1))
+    info = build(skip_backtest=args.skip_backtest, with_news=not args.no_news, with_schedule=not args.no_schedule)
+    print(json.dumps(info, indent=1, ensure_ascii=False))
 
 
 if __name__ == "__main__":

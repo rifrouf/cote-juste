@@ -117,6 +117,33 @@ def test_backtest_runs_walk_forward_and_summarizes() -> None:
     assert {"line_shopping_best_odds", "calibration", "per_league"} <= summary.keys()
 
 
+def test_team_matcher_maps_espn_names_without_false_positives() -> None:
+    from predictor.schedule import TeamMatcher, parse_events
+
+    known = {"Paris SG", "Le Havre", "Lens", "Lille", "Auxerre", "Monaco", "St Etienne", "Paris FC", "Lyon"}
+    matcher = TeamMatcher(known)
+    assert matcher.match("Paris Saint-Germain") == "Paris SG"
+    assert matcher.match("Le Havre AC") == "Le Havre"
+    assert matcher.match("AJ Auxerre", "Auxerre") == "Auxerre"
+    assert matcher.match("AS Monaco") == "Monaco"
+    assert matcher.match("Saint-Étienne") == "St Etienne"
+    assert matcher.match("Paris FC") == "Paris FC"
+    assert matcher.match("Olympique Lyonnais", "Lyon") == "Lyon"
+    assert matcher.match("Real Madrid") is None
+
+    events = [{
+        "date": "2026-12-05T16:15Z",
+        "status": {"type": {"completed": False}},
+        "competitions": [{"competitors": [
+            {"homeAway": "home", "team": {"displayName": "Lille", "shortDisplayName": "Lille"}},
+            {"homeAway": "away", "team": {"displayName": "AJ Auxerre", "shortDisplayName": "Auxerre"}},
+        ]}],
+    }]
+    matches, unmatched = parse_events(events, "F1", matcher)
+    assert unmatched == [] and (matches[0].home, matches[0].away) == ("Lille", "Auxerre")
+    assert matches[0].kickoff == datetime(2026, 12, 5, 16, 15)  # UK time (GMT in December)
+
+
 def test_parse_rss_filters_betting_spam_and_flags_absences() -> None:
     xml = """<rss><channel>
       <item><title>Lens : Thauvin forfait contre Lille - La Voix du Nord</title><link>https://example.org/a</link>
@@ -148,6 +175,9 @@ def test_build_writes_site_data_offline(tmp_path, monkeypatch) -> None:
         def fixtures(self):
             return [fixture]
 
+    espn_only = Match("F1", now + timedelta(days=4), "T03", "T04")
+    duplicate = Match("F1", now + timedelta(days=1, hours=1), "T00", "T11")
+    monkeypatch.setattr(build.schedule, "upcoming", lambda known, start, days: ([espn_only, duplicate], []))
     monkeypatch.setattr(build, "FootballDataClient", FakeClient)
     monkeypatch.setattr(build, "SITE_DATA_DIR", tmp_path)
     monkeypatch.setattr(build, "_uk_naive_now", lambda: now)
@@ -155,10 +185,12 @@ def test_build_writes_site_data_offline(tmp_path, monkeypatch) -> None:
     random.seed(0)
 
     info = build.build(skip_backtest=False, with_news=False)
-    assert info["matches"] == 1
+    assert info["matches"] == 2 and info["matches_with_odds"] == 1  # ESPN duplicate dropped
     data = json.loads((tmp_path / "predictions.json").read_text(encoding="utf-8"))
-    m = data["matches"][0]
-    assert m["home"] == "T00" and m["reference_source"] == "PS"
+    m, later = data["matches"]
+    assert m["home"] == "T00" and m["reference_source"] == "PS" and m["fixture_source"] == "football-data"
+    assert later["fixture_source"] == "espn" and later["market"] is None
+    assert later["prob"]["home"] == pytest.approx(later["model"]["home"], abs=1e-3)
     assert sum(m["prob"][k] for k in ("home", "draw", "away")) == pytest.approx(1.0, abs=1e-3)
     assert m["prob"]["home_or_draw"] == pytest.approx(m["prob"]["home"] + m["prob"]["draw"], abs=1e-3)
     assert len(m["form"]["home"]) == 5
