@@ -1,5 +1,5 @@
 /* Offline support: app shell cache-first, data network-first (falls back to last copy). */
-const VERSION = "cote-juste-v1";
+const VERSION = "cote-juste-v2";
 const SHELL = ["./", "index.html", "style.css", "app.js", "manifest.webmanifest", "icons/icon-192.png", "icons/icon-512.png"];
 
 self.addEventListener("install", (event) => {

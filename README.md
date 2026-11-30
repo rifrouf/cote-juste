@@ -9,8 +9,9 @@ Application mobile (PWA) d'aide à la décision pour les paris football : probab
 | Écran | Contenu |
 |---|---|
 | **Matchs** | Matchs à venir de 16 championnats européens, probabilités 1/N/2 et cote FDJ minimale pour chaque issue |
-| **Détail d'un match** | 10 marchés (1N2, double chance, ±2,5 buts, les deux équipes marquent). Vous tapez la cote FDJ, l'app calcule l'espérance de gain et la mise conseillée. On y trouve aussi la forme (xG), les confrontations, les actualités (absences signalées) et la comparaison modèle/marché |
-| **Suivi** | Journal de paris réglé automatiquement avec les résultats, bénéfice, ROI, limite de perte mensuelle, export/import |
+| **Détail d'un match** | 10 marchés (1N2, double chance, ±2,5 buts, les deux équipes marquent). Vous tapez la cote FDJ, l'app calcule l'espérance de gain et la mise conseillée. Trois modes : *Normal*, *Cote boostée*, *Freebet* (meilleure conversion du freebet en argent réel). Bouton « + combiné ». On y trouve aussi la forme (xG), les confrontations, les actualités (absences signalées) et la comparaison modèle/marché |
+| **Pistes** | Issues à vérifier en priorité sur ParionsSport : celles que d'autres bookmakers paient déjà au moins à la cote juste. Contient aussi le combiné en cours (probabilité réelle, cote juste, espérance) et l'aide aux freebets et cotes boostées |
+| **Suivi** | Journal de paris réglé automatiquement avec les résultats (combinés compris), bénéfice, ROI, limite de perte mensuelle, export/import |
 | **Méthode** | Résultats du backtest : précision, calibration, rentabilité réelle des stratégies, classement de force des équipes |
 | **Réglages** | Bankroll, marge de sécurité, fraction de Kelly, mise maximale, limite mensuelle |
 
@@ -20,7 +21,7 @@ Vos réglages, cotes tapées et paris restent **sur votre téléphone** (stockag
 
 1. **Données gratuites** : [football-data.co.uk](https://www.football-data.co.uk) (4 saisons de résultats, xG, cotes d'une dizaine de bookmakers dont Pinnacle et la bourse Betfair, matchs à venir) et Google Actualités (RSS) pour les absences.
 2. **Deux estimations de probabilité** :
-   - **Modèle Dixon-Coles** : force d'attaque/défense par équipe, avantage du terrain, matchs récents pondérés (demi-vie 120 jours), xG mélangés aux buts quand ils existent, correction des petits scores.
+   - **Modèle Dixon-Coles** : force d'attaque/défense par équipe, avantage du terrain, matchs récents pondérés (demi-vie 400 jours, réglée par backtest), xG mélangés aux buts quand ils existent, correction des petits scores.
    - **Marché « sharp »** : cotes Pinnacle ou Betfair dont la marge est retirée par la méthode *power*. Celle-ci corrige le biais des outsiders, et c'est le backtest qui l'a départagée de la méthode proportionnelle.
 3. **Backtest walk-forward** (≈ 12 800 matchs, 2024 → aujourd'hui) : le modèle est réajusté chaque semaine avec les seuls matchs passés. Le poids modèle/marché est choisi sur la 1ʳᵉ moitié de la période et la rentabilité est mesurée sur la 2ᵉ.
 4. **Cote minimale FDJ** = cote juste × (1 + marge de sécurité). Un pari n'est conseillé que si la cote FDJ est au-dessus.
@@ -28,7 +29,7 @@ Vos réglages, cotes tapées et paris restent **sur votre téléphone** (stockag
 
 ### Résultats honnêtes (30/11/2026)
 
-- Précision (log loss, plus bas = mieux) : hasard 1,099 · modèle 1,011 · **marché 0,986**. Le marché sharp est meilleur dans les 16 championnats : le poids optimal du modèle est 0 %, donc l'app suit le marché et utilise le modèle comme second avis.
+- Précision (log loss, plus bas = mieux) : hasard 1,099 · modèle 1,009 (1,011 avant réglage) · **marché 0,986**. Le marché sharp est meilleur dans les 16 championnats : le poids optimal du modèle est 0 %, donc l'app suit le marché et utilise le modèle comme second avis.
 - Calibration excellente : quand l'app annonce 30 %, l'issue arrive environ 30 % du temps.
 - Rentabilité : même en prenant la meilleure cote du marché, les résultats oscillent autour de zéro selon la période. Avec la cote moyenne, les occasions sont rarissimes. **Aucun avantage durable n'est prouvé.** La valeur de l'app : éviter les paris à espérance négative (fréquents à la FDJ, dont la marge est élevée), choisir les moins mauvais, discipliner les mises.
 

@@ -38,10 +38,10 @@ LEAGUES: dict[str, tuple[str, str]] = {
 SEASONS_HISTORY = 4
 
 # Dixon-Coles fit
-HALF_LIFE_DAYS = 120.0
+HALF_LIFE_DAYS = 400.0     # tuned by predictor.tune (2026-11-30): 60..400 tested
 DECAY_XI = math.log(2) / HALF_LIFE_DAYS
 XG_WEIGHT = 0.5          # target = (1 - w) * goals + w * xG when xG is available
-RIDGE = 0.05             # L2 shrinkage of attack/defence towards league average
+RIDGE = 0.2              # tuned: L2 shrinkage of attack/defence towards league average
 MAX_GOALS = 10
 
 # Backtest

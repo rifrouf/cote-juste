@@ -33,6 +33,8 @@ const state = {
   results: {},
   settings: { ...DEFAULT_SETTINGS },
   bets: [],
+  combo: [],          // accumulator slip: [{matchId, home, away, league, kickoff, market, label, p, o}]
+  betMode: "normal",  // detail sheet: normal | boost | freebet
 };
 
 /* ------------------------------------------------------------------ storage */
@@ -92,6 +94,7 @@ async function fetchJson(path) {
 async function load() {
   state.settings = { ...DEFAULT_SETTINGS, ...store.get("settings", {}) };
   state.bets = store.get("bets", []);
+  state.combo = store.get("combo", []);
   try {
     const [pred, bt, rt, rs] = await Promise.all([
       fetchJson("data/predictions.json"),
@@ -133,10 +136,30 @@ function outcomeWon(market, hg, ag) {
   }
 }
 
+function settleCombo(bet) {
+  let allKnown = true;
+  for (const leg of bet.legs) {
+    const score = state.results[leg.matchId];
+    if (!score) { allKnown = false; continue; }
+    if (outcomeWon(leg.market, score[0], score[1]) === false) return "lost";
+  }
+  return allKnown ? "won" : null;
+}
+
 function settleBets() {
   let changed = false;
   for (const bet of state.bets) {
     if (bet.status !== "pending") continue;
+    if (bet.legs) {
+      const status = settleCombo(bet);
+      if (status) {
+        bet.status = status;
+        bet.settledAt = new Date().toISOString();
+        bet.auto = true;
+        changed = true;
+      }
+      continue;
+    }
     const score = state.results[bet.matchId];
     if (!score) continue;
     const won = outcomeWon(bet.market, score[0], score[1]);
@@ -151,10 +174,14 @@ function settleBets() {
 }
 
 function betProfit(b) {
+  // A freebet stake is not returned and costs nothing when lost.
+  if (b.freebet) return b.status === "won" ? b.stake * (b.odds - 1) : 0;
   if (b.status === "won") return b.stake * (b.odds - 1);
   if (b.status === "lost") return -b.stake;
   return 0;
 }
+
+const cashStake = (b) => (b.freebet ? 0 : b.stake);
 
 function monthLoss() {
   const now = new Date();
@@ -180,6 +207,7 @@ function render() {
   const view = $("#view");
   if (!state.data) return;
   if (state.tab === "matches") view.innerHTML = viewMatches();
+  else if (state.tab === "picks") view.innerHTML = viewPicks();
   else if (state.tab === "journal") view.innerHTML = viewJournal();
   else if (state.tab === "method") view.innerHTML = viewMethod();
   else view.innerHTML = viewSettings();
@@ -280,6 +308,12 @@ function detailHtml(m) {
 
     <h3>Paris : entrez la cote FDJ</h3>
     <div class="card" style="padding:8px 10px">
+      <div class="seg" role="tablist" aria-label="Type de pari">
+        <button data-mode="normal" class="${state.betMode === "normal" ? "active" : ""}">Normal</button>
+        <button data-mode="boost" class="${state.betMode === "boost" ? "active" : ""}">Cote boostée</button>
+        <button data-mode="freebet" class="${state.betMode === "freebet" ? "active" : ""}">Freebet</button>
+      </div>
+      <p class="muted small" id="modeHelp" style="margin:0 0 6px"></p>
       <table class="markets">
         <tr><th>Issue</th><th>Proba</th><th>Juste</th><th>Min FDJ</th><th>FDJ</th><th></th></tr>
         ${rows}
@@ -312,8 +346,17 @@ function detailHtml(m) {
     </table>${odds.average_margin != null ? `<p class="muted small">Marge moyenne des bookmakers : ${pct(odds.average_margin, 1)}. La marge FDJ est en général plus élevée.</p>` : ""}</div>`;
 }
 
+const MODE_HELP = {
+  normal: "Tapez la cote affichée sur ParionsSport.",
+  boost: "Tapez la cote <b>boostée</b>. Les boosts sont souvent les seuls paris FDJ à espérance positive : vérifiez-les tous.",
+  freebet: "Freebet : la mise n'est pas rendue si vous gagnez. Le bon choix maximise la <b>conversion</b> = probabilité × (cote − 1), en général sur des cotes de 3 à 6.",
+};
+
 function updateVerdicts(m) {
   const sheet = $("#sheet");
+  const mode = state.betMode;
+  const help = sheet.querySelector("#modeHelp");
+  if (help) help.innerHTML = MODE_HELP[mode];
   let best = null;
   sheet.querySelectorAll("tr[data-market]").forEach((tr) => {
     const key = tr.dataset.market;
@@ -323,17 +366,27 @@ function updateVerdicts(m) {
     const o = parseOdds(input.value);
     store.set(fdjKey(m.id, key), input.value.trim() ? input.value.trim() : "");
     if (!o) { out.textContent = ""; out.className = "verdict"; return; }
+    const inCombo = state.combo.some((l) => l.matchId === m.id && l.market === key);
+    const comboBtn = mode === "freebet" ? "" :
+      `<br><button class="mini" data-combo="${key}" data-odds="${o}">${inCombo ? "✓ combiné" : "+ combiné"}</button>`;
+    if (mode === "freebet") {
+      const conv = p * (o - 1);
+      out.innerHTML = `${(conv * 100).toFixed(0)} %<br><span class="small">conversion</span>`;
+      out.className = "verdict";
+      if (!best || conv > best.score) best = { key, p, o, ev: conv, score: conv, stake: 0 };
+      return;
+    }
     const ev = p * o - 1;
     if (ev >= state.settings.minEdge) {
       const stake = stakeFor(p, o);
-      out.innerHTML = `✅ ${signedPct(ev)}<br><span class="small">mise ${eur(stake)}</span>`;
+      out.innerHTML = `✅ ${signedPct(ev)}<br><span class="small">mise ${eur(stake)}</span>${comboBtn}`;
       out.className = "verdict good";
-      if (!best || ev > best.ev) best = { key, p, o, ev, stake };
+      if (!best || ev > best.score) best = { key, p, o, ev, score: ev, stake };
     } else if (ev > 0) {
-      out.innerHTML = `≈ ${signedPct(ev)}<br><span class="small">marge trop faible</span>`;
+      out.innerHTML = `≈ ${signedPct(ev)}<br><span class="small">marge trop faible</span>${comboBtn}`;
       out.className = "verdict";
     } else {
-      out.innerHTML = `❌ ${signedPct(ev)}`;
+      out.innerHTML = `❌ ${signedPct(ev)}${comboBtn}`;
       out.className = "verdict bad";
     }
   });
@@ -341,12 +394,28 @@ function updateVerdicts(m) {
   if (!box) return;
   if (!best) { box.innerHTML = ""; return; }
   const label = MARKETS.find((x) => x.key === best.key).label;
-  box.innerHTML = `<div class="notice info small" style="margin-bottom:0">
-      Meilleure option : <b>${esc(label)}</b> à ${odd(best.o)} (espérance ${signedPct(best.ev)}).
+  const isFree = mode === "freebet";
+  const summary = isFree
+    ? `Meilleur usage du freebet : <b>${esc(label)}</b> à ${odd(best.o)} — chaque euro de freebet vaut en moyenne ${(best.ev).toFixed(2).replace(".", ",")} € réels.`
+    : `Meilleure option : <b>${esc(label)}</b> à ${odd(best.o)}${mode === "boost" ? " (boostée)" : ""} (espérance ${signedPct(best.ev)}).`;
+  box.innerHTML = `<div class="notice info small" style="margin-bottom:0">${summary}
       <div class="row" style="margin-top:8px">
-        <label>Mise (€) <input id="stakeInput" class="odds-input" inputmode="decimal" value="${best.stake.toFixed(2)}"></label>
+        <label>${isFree ? "Montant du freebet (€)" : "Mise (€)"} <input id="stakeInput" class="odds-input" inputmode="decimal" value="${isFree ? "" : best.stake.toFixed(2)}"></label>
         <button class="btn small" id="addBetBtn" data-market="${best.key}" data-odds="${best.o}">Ajouter au suivi</button>
       </div></div>`;
+}
+
+function toggleComboLeg(m, market, o) {
+  const existing = state.combo.findIndex((l) => l.matchId === m.id);
+  const same = existing >= 0 && state.combo[existing].market === market;
+  if (existing >= 0) state.combo.splice(existing, 1); // one selection per match
+  if (!same) {
+    state.combo.push({
+      matchId: m.id, home: m.home, away: m.away, league: m.league, kickoff: m.kickoff,
+      market, label: MARKETS.find((x) => x.key === market).label, p: m.prob[market], o,
+    });
+  }
+  store.set("combo", state.combo);
 }
 
 function openDetail(id) {
@@ -362,17 +431,30 @@ function openDetail(id) {
   sheet.oninput = (e) => { if (e.target.classList.contains("odds-input") && e.target.id !== "stakeInput") updateVerdicts(m); };
   sheet.onclick = (e) => {
     if (e.target.closest(".sheet-close")) return closeDetail();
+    const modeBtn = e.target.closest("[data-mode]");
+    if (modeBtn) {
+      state.betMode = modeBtn.dataset.mode;
+      sheet.querySelectorAll("[data-mode]").forEach((b) => b.classList.toggle("active", b === modeBtn));
+      return updateVerdicts(m);
+    }
+    const comboBtn = e.target.closest("[data-combo]");
+    if (comboBtn) {
+      toggleComboLeg(m, comboBtn.dataset.combo, parseFloat(comboBtn.dataset.odds));
+      return updateVerdicts(m);
+    }
     const add = e.target.closest("#addBetBtn");
     if (add) {
       const stake = parseFloat(String($("#stakeInput").value).replace(",", "."));
-      if (!(stake > 0)) return alert("Mise invalide.");
+      if (!(stake > 0)) return alert("Montant invalide.");
       const market = add.dataset.market;
       const o = parseFloat(add.dataset.odds);
       state.bets.unshift({
         id: `${Date.now()}`,
         matchId: m.id, league: m.league, kickoff: m.kickoff, home: m.home, away: m.away,
         market, label: MARKETS.find((x) => x.key === market).label,
-        odds: o, stake, prob: m.prob[market], ev: m.prob[market] * o - 1,
+        odds: o, stake, prob: m.prob[market],
+        ev: state.betMode === "freebet" ? m.prob[market] * (o - 1) : m.prob[market] * o - 1,
+        freebet: state.betMode === "freebet", boosted: state.betMode === "boost",
         status: "pending", createdAt: new Date().toISOString(),
       });
       store.set("bets", state.bets);
@@ -389,10 +471,95 @@ function closeDetail() {
   if (state.tab === "journal") render();
 }
 
+function pickCandidates() {
+  const out = [];
+  const now = Date.now();
+  for (const m of state.data.matches) {
+    if (!m.market || new Date(m.kickoff).getTime() <= now) continue;
+    const best = m.odds?.best || {};
+    const avg = m.odds?.average || {};
+    for (const key of ["home", "draw", "away"]) {
+      const p = m.prob[key];
+      if (!p || !best[key]) continue;
+      out.push({ m, key, p, best: best[key], avg: avg[key], edgeBest: p * best[key] - 1, edgeAvg: avg[key] ? p * avg[key] - 1 : null });
+    }
+    const ou = m.odds?.ou25_average;
+    if (ou) {
+      [["over25", ou[0]], ["under25", ou[1]]].forEach(([key, price]) => {
+        const p = m.prob[key];
+        if (p) out.push({ m, key, p, best: price, avg: price, edgeBest: p * price - 1, edgeAvg: p * price - 1 });
+      });
+    }
+  }
+  return out.filter((c) => c.edgeBest >= -0.01).sort((a, b) => b.edgeBest - a.edgeBest).slice(0, 30);
+}
+
+function comboBlock() {
+  const legs = state.combo;
+  if (!legs.length) {
+    return `<div class="card small muted">Aucune sélection. Dans un match, tapez une cote FDJ puis « + combiné ». Une sélection par match.</div>`;
+  }
+  const p = legs.reduce((s, l) => s * l.p, 1);
+  const product = legs.reduce((s, l) => s * l.o, 1);
+  const typed = parseOdds(store.get("comboOdds", ""));
+  const o = typed || product;
+  const ev = p * o - 1;
+  const evLegs = legs.map((l) => l.p * l.o - 1);
+  const stake = ev >= state.settings.minEdge ? stakeFor(p, o) : 0;
+  const verdict = ev >= state.settings.minEdge
+    ? `<span class="verdict good">✅ ${signedPct(ev)} · mise ${eur(stake)}</span>`
+    : `<span class="verdict bad">❌ ${signedPct(ev)}</span>`;
+  return `<div class="card">
+    ${legs.map((l, i) => `<div class="leg"><span>${esc(l.home)} – ${esc(l.away)}<br><span class="muted small">${esc(l.label)} · proba ${pct(l.p)}</span></span>
+      <span class="num" style="text-align:right">${odd(l.o)}<br><span class="small ${evLegs[i] >= 0 ? "pos" : "neg"}">${signedPct(evLegs[i])}</span><br><button class="mini" data-unleg="${i}">retirer</button></span></div>`).join("")}
+    <div class="row" style="justify-content:space-between;margin-top:8px"><span>Probabilité que tout passe</span><b class="num">${pct(p, 1)}</b></div>
+    <div class="row" style="justify-content:space-between"><span>Cote juste du combiné</span><b class="num">${odd(1 / p)}</b></div>
+    <label class="field"><span>Cote combinée FDJ (laissez vide = produit ${odd(product)} ; saisissez-la si un bonus combiné s'applique)</span>
+      <input id="comboOdds" inputmode="decimal" value="${esc(store.get("comboOdds", ""))}" placeholder="${odd(product)}"></label>
+    <div class="row" style="justify-content:space-between">${verdict}
+      <span class="row"><button class="btn small secondary" id="comboClear">Vider</button>${stake > 0 ? `<button class="btn small" id="comboAdd" data-stake="${stake}">Ajouter au suivi</button>` : ""}</span></div>
+    <p class="muted small" style="margin:8px 0 0">Les marges FDJ se multiplient : un combiné n'est intéressant que si <b>chaque</b> sélection est déjà ✅, ou si un bonus combiné compense.</p>
+  </div>`;
+}
+
+function viewPicks() {
+  const cands = pickCandidates();
+  const minEdge = state.settings.minEdge;
+  let html = limitBanner() + `<div class="notice info small">
+    <b>Où regarder en priorité.</b> Issues pour lesquelles d'autres bookmakers paient déjà au moins la cote juste. Si la cote FDJ dépasse la « min FDJ », c'est un ✅. Les autres matchs ont rarement de la valeur à la FDJ.</div>`;
+  if (!cands.length) {
+    html += `<div class="empty">Aucune piste pour l'instant.<br><span class="small">Les cotes du marché sont publiées vers le mardi et le vendredi.</span></div>`;
+  } else {
+    html += cands.map((c) => {
+      const k = new Date(c.m.kickoff);
+      const mk = MARKETS.find((x) => x.key === c.key);
+      const strong = c.edgeAvg != null && c.edgeAvg >= minEdge;
+      const tag = strong
+        ? `<span class="pill">même la cote moyenne suffit</span>`
+        : c.edgeBest >= minEdge ? `<span class="pill neutral">meilleure cote ≥ min</span>` : `<span class="pill neutral">proche de la cote juste</span>`;
+      return `<article class="card pick" data-match="${esc(c.m.id)}">
+        <div><div class="match-head"><span>${esc(leagueLabel(c.m.league))} · ${fmtShort.format(k)}</span></div>
+          <div style="font-weight:650;margin:3px 0">${esc(c.m.home)} – ${esc(c.m.away)}</div>
+          <div class="small">${esc(mk.label)} · proba ${pct(c.p)}</div>
+          <div style="margin-top:4px">${tag}</div></div>
+        <div class="side"><div class="muted small">min FDJ</div><div style="font-size:18px;font-weight:750" class="num">${odd(minOdds(c.p))}</div>
+          <div class="muted small num">marché ${odd(c.best)}${c.avg && c.avg !== c.best ? ` · moy. ${odd(c.avg)}` : ""}</div></div>
+      </article>`;
+    }).join("");
+  }
+  html += `<h2>Combiné en cours</h2>${comboBlock()}
+    <h2>Freebets et cotes boostées</h2>
+    <div class="card small">
+      <p><b>Cote boostée</b> : ouvrez le match, choisissez « Cote boostée » et tapez la cote. Les boosts dépassent souvent la cote juste : c'est la source de valeur la plus fréquente à la FDJ.</p>
+      <p><b>Freebet</b> : ouvrez un match, choisissez « Freebet » et tapez les cotes FDJ. L'app indique l'issue qui convertit le mieux le freebet en argent réel (souvent une cote de 3 à 6, pas un favori).</p>
+    </div>`;
+  return html;
+}
+
 function viewJournal() {
   const bets = state.bets;
   const settled = bets.filter((b) => b.status === "won" || b.status === "lost");
-  const staked = settled.reduce((s, b) => s + b.stake, 0);
+  const staked = settled.reduce((s, b) => s + cashStake(b), 0);
   const profit = settled.reduce((s, b) => s + betProfit(b), 0);
   const roi = staked ? profit / staked : 0;
   const expected = settled.reduce((s, b) => s + b.stake * (b.ev || 0), 0);
@@ -409,11 +576,15 @@ function viewJournal() {
   html += bets.map((b) => {
     const status = { pending: "⏳ en cours", won: "✅ gagné", lost: "❌ perdu", void: "↩️ annulé" }[b.status];
     const pr = betProfit(b);
+    const kind = b.freebet ? ' <span class="pill neutral">freebet</span>' : b.boosted ? ' <span class="pill neutral">boost</span>' : "";
+    const title = b.legs
+      ? `Combiné ${b.legs.length} sélections${kind}<div class="muted small" style="font-weight:400">${b.legs.map((l) => `${esc(l.home)}–${esc(l.away)} : ${esc(l.label)} @ ${odd(l.o)}`).join("<br>")}</div>`
+      : `${esc(b.home)} – ${esc(b.away)}${kind}`;
     return `<div class="card" data-bet="${esc(b.id)}">
-      <div class="match-head"><span>${esc(leagueLabel(b.league))} · ${fmtShort.format(new Date(b.kickoff))}</span><span>${status}${b.score ? ` · ${esc(b.score)}` : ""}</span></div>
-      <div style="font-weight:650;margin:4px 0">${esc(b.home)} – ${esc(b.away)}</div>
+      <div class="match-head"><span>${b.league ? esc(leagueLabel(b.league)) + " · " : ""}${fmtShort.format(new Date(b.kickoff))}</span><span>${status}${b.score ? ` · ${esc(b.score)}` : ""}</span></div>
+      <div style="font-weight:650;margin:4px 0">${title}</div>
       <div class="row small" style="justify-content:space-between">
-        <span>${esc(b.label)} @ <b class="num">${odd(b.odds)}</b> · mise ${eur(b.stake)}</span>
+        <span>${esc(b.label)} @ <b class="num">${odd(b.odds)}</b> · ${b.freebet ? "freebet" : "mise"} ${eur(b.stake)}</span>
         <span class="num ${pr > 0 ? "pos" : pr < 0 ? "neg" : ""}">${b.status === "pending" ? `EV ${signedPct(b.ev || 0)}` : eur(pr)}</span>
       </div>
       <div class="row" style="margin-top:8px">
@@ -542,6 +713,39 @@ document.addEventListener("click", (e) => {
   const card = e.target.closest("[data-match]");
   if (card) return openDetail(card.dataset.match);
   if (e.target.id === "sheetBackdrop") return closeDetail();
+  const unleg = e.target.closest("[data-unleg]");
+  if (unleg) {
+    state.combo.splice(Number(unleg.dataset.unleg), 1);
+    store.set("combo", state.combo);
+    return render();
+  }
+  if (e.target.id === "comboClear") {
+    state.combo = [];
+    store.set("combo", []);
+    store.set("comboOdds", "");
+    return render();
+  }
+  if (e.target.id === "comboAdd") {
+    const legs = state.combo;
+    const p = legs.reduce((s, l) => s * l.p, 1);
+    const o = parseOdds(store.get("comboOdds", "")) || legs.reduce((s, l) => s * l.o, 1);
+    const raw = prompt("Mise du combiné (€)", e.target.dataset.stake);
+    const stake = parseFloat(String(raw ?? "").replace(",", "."));
+    if (!(stake > 0)) return;
+    state.bets.unshift({
+      id: `${Date.now()}`, matchId: null, league: null,
+      kickoff: legs.map((l) => l.kickoff).sort().at(-1),
+      legs: legs.map((l) => ({ matchId: l.matchId, home: l.home, away: l.away, market: l.market, label: l.label, o: l.o })),
+      label: `Combiné ×${legs.length}`, odds: Math.round(o * 100) / 100, stake, prob: p, ev: p * o - 1,
+      status: "pending", createdAt: new Date().toISOString(),
+    });
+    store.set("bets", state.bets);
+    state.combo = [];
+    store.set("combo", []);
+    store.set("comboOdds", "");
+    state.tab = "journal";
+    return render();
+  }
   const act = e.target.closest("[data-act]");
   if (act) {
     const id = act.closest("[data-bet]").dataset.bet;
@@ -579,6 +783,7 @@ document.addEventListener("change", (e) => {
     return;
   }
   if (e.target.id === "ratingsLeague") { store.set("ratingsLeague", e.target.value); return render(); }
+  if (e.target.id === "comboOdds") { store.set("comboOdds", e.target.value.trim()); return render(); }
   if (e.target.id === "importBets" && e.target.files?.[0]) {
     e.target.files[0].text().then((txt) => {
       try {

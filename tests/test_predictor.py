@@ -144,6 +144,15 @@ def test_team_matcher_maps_espn_names_without_false_positives() -> None:
     assert matches[0].kickoff == datetime(2026, 12, 5, 16, 15)  # UK time (GMT in December)
 
 
+def test_backtest_forwards_fit_parameters() -> None:
+    matches = _synthetic_league(seasons=2)
+    start = matches[300].kickoff
+    short = backtest.run({"X1": matches}, start, refit_days=14, xi=0.05)
+    long = backtest.run({"X1": matches}, start, refit_days=14, xi=0.001)
+    assert len(short) == len(long) > 0
+    assert short[0].model_1x2 != long[0].model_1x2
+
+
 def test_parse_rss_filters_betting_spam_and_flags_absences() -> None:
     xml = """<rss><channel>
       <item><title>Lens : Thauvin forfait contre Lille - La Voix du Nord</title><link>https://example.org/a</link>

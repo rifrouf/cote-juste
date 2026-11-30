@@ -47,7 +47,9 @@ def _result(m: Match) -> int:
     return 1 if m.home_goals == m.away_goals else 2
 
 
-def run(history: dict[str, list[Match]], start: datetime) -> list[Record]:
+def run(history: dict[str, list[Match]], start: datetime, refit_days: int = BACKTEST_REFIT_DAYS,
+        **fit_params: float) -> list[Record]:
+    """`fit_params` (xi, xg_weight, ridge) are forwarded to model.fit, for tuning."""
     records: list[Record] = []
     for league, matches in history.items():
         played = [m for m in matches if m.played]
@@ -56,11 +58,11 @@ def run(history: dict[str, list[Match]], start: datetime) -> list[Record]:
         cursor = max(start, played[0].kickoff)
         end = played[-1].kickoff + timedelta(days=1)
         while cursor < end:
-            window_end = cursor + timedelta(days=BACKTEST_REFIT_DAYS)
+            window_end = cursor + timedelta(days=refit_days)
             targets = [m for m in played if cursor <= m.kickoff < window_end]
             if targets and sum(1 for m in played if m.kickoff < cursor) >= BACKTEST_MIN_TRAIN_MATCHES:
                 try:
-                    ratings = model.fit(played, cursor, league)
+                    ratings = model.fit(played, cursor, league, **fit_params)
                 except ValueError:
                     ratings = None
                 if ratings is not None:
