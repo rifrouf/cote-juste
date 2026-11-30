@@ -210,7 +210,8 @@ function render() {
   else if (state.tab === "picks") view.innerHTML = viewPicks();
   else if (state.tab === "journal") view.innerHTML = viewJournal();
   else if (state.tab === "method") view.innerHTML = viewMethod();
-  else view.innerHTML = viewSettings();
+  else if (state.tab === "settings") view.innerHTML = viewSettings();
+  else { state.tab = "matches"; view.innerHTML = viewMatches(); }
   window.scrollTo({ top: 0 });
 }
 
