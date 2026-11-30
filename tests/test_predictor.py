@@ -184,11 +184,16 @@ def test_build_writes_site_data_offline(tmp_path, monkeypatch) -> None:
         def fixtures(self):
             return [fixture]
 
+        def fixtures_published_at(self):
+            return "2026-11-27T10:25:50+00:00"
+
     espn_only = Match("F1", now + timedelta(days=4), "T03", "T04")
     duplicate = Match("F1", now + timedelta(days=1, hours=1), "T00", "T11")
     monkeypatch.setattr(build.schedule, "upcoming", lambda known, start, days: ([espn_only, duplicate], []))
     monkeypatch.setattr(build, "FootballDataClient", FakeClient)
     monkeypatch.setattr(build.odds_api, "fetch", lambda: {})
+    finished = Match("F1", now - timedelta(days=1), "T05", "T06", 2, 2)
+    monkeypatch.setattr(build.schedule, "recent_results", lambda known, end, days=4: [finished])
     monkeypatch.setattr(build, "SITE_DATA_DIR", tmp_path)
     monkeypatch.setattr(build, "_uk_naive_now", lambda: now)
     monkeypatch.setattr(build, "history_seasons", lambda: ["2425", "2526"])
@@ -206,3 +211,24 @@ def test_build_writes_site_data_offline(tmp_path, monkeypatch) -> None:
     assert len(m["form"]["home"]) == 5
     for name in ("backtest.json", "ratings.json", "results.json"):
         assert (tmp_path / name).exists()
+    results = json.loads((tmp_path / "results.json").read_text(encoding="utf-8"))["results"]
+    assert results[finished.key] == [2, 2]  # ESPN score available before football-data's update
+
+
+def test_french_consensus_becomes_reference_when_no_sharp_odds() -> None:
+    m = {
+        "market": None,
+        "model": {"home": 0.6, "draw": 0.25, "away": 0.15, "over25": 0.55, "btts_yes": 0.5, "btts_no": 0.5},
+        "french_odds": {"books": {
+            "Winamax": {"home": 2.0, "draw": 3.4, "away": 3.9, "over25": 1.9, "under25": 1.9},
+            "Betclic": {"home": 2.1, "draw": 3.3, "away": 3.7, "over25": 1.95, "under25": 1.85},
+            "Unibet": {"home": 2.05, "draw": 3.35, "away": 3.8},
+        }},
+    }
+    assert build._use_french_consensus(m, 0.0, 0.0)
+    assert m["reference_source"] == "FR" and m["market"]["home"] > m["market"]["away"]
+    assert m["prob"]["home"] == m["market"]["home"]  # weight 0 on the model -> market
+    assert sum(m["prob"][k] for k in ("home", "draw", "away")) == pytest.approx(1.0, abs=1e-3)
+    assert m["prob"]["over25"] == pytest.approx(0.5, abs=0.02)
+    single = {"market": None, "model": m["model"], "french_odds": {"books": {"Winamax": {"home": 2, "draw": 3, "away": 4}}}}
+    assert not build._use_french_consensus(single, 0.0, 0.0)  # one bookmaker is not a consensus

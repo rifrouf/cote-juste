@@ -262,11 +262,14 @@ function matchCard(m, k) {
   if (m.known_teams && !(m.known_teams[0] && m.known_teams[1])) flags.push(`<span class="badge">équipe peu connue</span>`);
   const cell = (lbl, key) => {
     const fr = bestFr(m, key);
-    const ok = fr && p[key] * fr.odds - 1 >= state.settings.minEdge;
+    const ok = m.market && fr && p[key] * fr.odds - 1 >= state.settings.minEdge;
     const frLine = fr ? `<div class="min ${ok ? "pos" : ""}">${ok ? "✅ " : ""}${esc(fr.book)} <b class="num">${odd(fr.odds)}</b></div>` : "";
-    return `<div class="cell"><div class="lbl">${lbl}</div><div class="p num">${pct(p[key])}</div><div class="min">min <b class="num">${odd(minOdds(p[key]))}</b></div>${frLine}</div>`;
+    const minLine = m.market
+      ? `<div class="min">min <b class="num">${odd(minOdds(p[key]))}</b></div>`
+      : `<div class="min" title="indicatif : pas encore de cote de référence">~${odd(minOdds(p[key]))}</div>`;
+    return `<div class="cell"><div class="lbl">${lbl}</div><div class="p num">${pct(p[key])}</div>${minLine}${frLine}</div>`;
   };
-  const frValue = FR_MARKETS.some((k) => { const fr = bestFr(m, k); return fr && p[k] * fr.odds - 1 >= state.settings.minEdge; });
+  const frValue = m.market && FR_MARKETS.some((k) => { const fr = bestFr(m, k); return fr && p[k] * fr.odds - 1 >= state.settings.minEdge; });
   if (frValue) flags.unshift(`<span class="pill">✅ value chez vos bookmakers</span>`);
   return `<article class="card match" data-match="${esc(m.id)}">
     <div class="match-head"><span>${esc(leagueLabel(m.league))}</span><span class="num">${k.getTime() <= Date.now() ? "commencé · " : ""}${fmtTime.format(k)}</span></div>
@@ -310,7 +313,13 @@ function detailHtml(m) {
     : `<p class="muted small">Aucune actualité récente trouvée.</p>`;
 
   const mk = m.market;
-  const cmp = mk ? `<table>
+  const published = state.data.reference_odds_published ? new Date(state.data.reference_odds_published) : null;
+  const ageH = published ? (Date.now() - published.getTime()) / 36e5 : null;
+  const refDate = mk && m.reference_source !== "FR" && published
+    ? `<p class="muted small" style="margin:6px 0 0">Cotes de référence relevées le ${esc(fmtShort.format(published))}.</p>${ageH > 48
+        ? `<div class="notice warn small">Ces cotes datent de plus de 2 jours : une blessure ou une composition annoncée depuis n'y est pas prise en compte. Vérifiez l'actualité avant de parier.</div>` : ""}`
+    : mk && m.reference_source === "FR" ? `<p class="muted small" style="margin:6px 0 0">Référence : médiane des bookmakers français (sans marge), faute de cotes Pinnacle/Betfair pour l'instant.</p>` : "";
+  const cmp = mk ? `${refDate}<table>
       <tr><th></th><th>1</th><th>N</th><th>2</th><th>+2,5</th></tr>
       <tr><td>Marché (réf. ${esc(m.reference_source || "")})</td><td class="num">${pct(mk.home)}</td><td class="num">${pct(mk.draw)}</td><td class="num">${pct(mk.away)}</td><td class="num">${pct(mk.over25)}</td></tr>
       <tr><td>Modèle Dixon-Coles</td><td class="num">${pct(m.model.home)}</td><td class="num">${pct(m.model.draw)}</td><td class="num">${pct(m.model.away)}</td><td class="num">${pct(m.model.over25)}</td></tr>
@@ -372,6 +381,7 @@ function detailHtml(m) {
     </table>${odds.average_margin != null ? `<p class="muted small">Marge moyenne des bookmakers : ${pct(odds.average_margin, 1)}. La marge FDJ est en général plus élevée.</p>` : ""}</div>`;
 }
 
+const NO_MARKET_HELP = "<b>Pas encore de cote de référence pour ce match</b> : l'app n'émet ni ✅ ni mise, car le modèle seul se trompe trop souvent sur la valeur (−18 % sur les tests). Revenez quand les cotes seront publiées.";
 const MODE_HELP = {
   normal: "Tapez la cote affichée sur ParionsSport.",
   boost: "Tapez la cote <b>boostée</b>. Les boosts sont souvent les seuls paris FDJ à espérance positive : vérifiez-les tous.",
@@ -387,7 +397,7 @@ function frOddsBlock(m) {
     const fr = bestFr(m, key);
     if (!fr) return "";
     const ev = p * fr.odds - 1;
-    const ok = ev >= state.settings.minEdge;
+    const ok = Boolean(m.market) && ev >= state.settings.minEdge;
     const others = Object.entries(fo.books)
       .filter(([b, r]) => state.settings.books.includes(b) && r[key] && b !== fr.book)
       .map(([b, r]) => `${esc(b)} ${odd(r[key])}`).join(" · ");
@@ -409,7 +419,7 @@ function updateVerdicts(m) {
   const sheet = $("#sheet");
   const mode = state.betMode;
   const help = sheet.querySelector("#modeHelp");
-  if (help) help.innerHTML = MODE_HELP[mode];
+  if (help) help.innerHTML = m.market ? MODE_HELP[mode] : NO_MARKET_HELP;
   let best = null;
   sheet.querySelectorAll("tr[data-market]").forEach((tr) => {
     const key = tr.dataset.market;
@@ -426,10 +436,16 @@ function updateVerdicts(m) {
       const conv = p * (o - 1);
       out.innerHTML = `${(conv * 100).toFixed(0)} %<br><span class="small">conversion</span>`;
       out.className = "verdict";
-      if (!best || conv > best.score) best = { key, p, o, ev: conv, score: conv, stake: 0 };
+      if (m.market && (!best || conv > best.score)) best = { key, p, o, ev: conv, score: conv, stake: 0 };
       return;
     }
     const ev = p * o - 1;
+    if (!m.market) {
+      // No market reference: the model alone is not reliable enough to recommend a bet.
+      out.innerHTML = `${signedPct(ev)}<br><span class="small">indicatif</span>`;
+      out.className = "verdict";
+      return;
+    }
     if (ev >= state.settings.minEdge) {
       const stake = stakeFor(p, o);
       out.innerHTML = `✅ ${signedPct(ev)}<br><span class="small">mise ${eur(stake)}</span>${comboBtn}`;
@@ -597,7 +613,8 @@ function frPicks() {
   const out = [];
   const now = Date.now();
   for (const m of state.data.matches) {
-    if (!m.french_odds || new Date(m.kickoff).getTime() <= now) continue;
+    // Model-only matches are excluded: backtest shows their "value" signals lose ~18 %.
+    if (!m.french_odds || !m.market || new Date(m.kickoff).getTime() <= now) continue;
     for (const key of FR_MARKETS) {
       const p = m.prob[key];
       const fr = bestFr(m, key);

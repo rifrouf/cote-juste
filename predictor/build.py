@@ -67,6 +67,44 @@ def _h2h(home: str, away: str, played: list[Match], n: int = 5) -> list[dict]:
     ]
 
 
+def _use_french_consensus(m: dict, w_1x2: float, w_ou: float) -> bool:
+    """No football-data odds yet but French bookmakers' odds known: use their margin-free median
+    as the market reference (much more reliable than the model alone, see backtest)."""
+    if m["market"] or not m.get("french_odds"):
+        return False
+    books = list(m["french_odds"]["books"].values())
+
+    def median(key: str) -> float | None:
+        values = sorted(b[key] for b in books if isinstance(b.get(key), (int, float)))
+        if len(values) < 2:
+            return None
+        mid = len(values) // 2
+        return values[mid] if len(values) % 2 else (values[mid - 1] + values[mid]) / 2
+
+    h, d, a = median("home"), median("draw"), median("away")
+    if not (h and d and a):
+        return False
+    ph, pd, pa = implied_probabilities(Odds3(h, d, a))
+    over, under = median("over25"), median("under25")
+    p_over = implied_pair(over, under)[0] if over and under else None
+    mod = m["model"]
+    final = {k: blend(mod[k], p, w_1x2) for k, p in (("home", ph), ("draw", pd), ("away", pa))}
+    total = sum(final.values())
+    final = {k: v / total for k, v in final.items()}
+    final["over25"] = blend(mod["over25"], p_over, w_ou)
+    final["under25"] = 1 - final["over25"]
+    final["btts_yes"], final["btts_no"] = mod["btts_yes"], mod["btts_no"]
+    final["home_or_draw"] = final["home"] + final["draw"]
+    final["away_or_draw"] = final["away"] + final["draw"]
+    final["home_or_away"] = final["home"] + final["away"]
+    m["prob"] = {k: _r(v) for k, v in final.items()}
+    m["market"] = {"home": _r(ph), "draw": _r(pd), "away": _r(pa),
+                   "over25": _r(p_over), "under25": _r(1 - p_over) if p_over is not None else None}
+    m["reference_source"] = "FR"
+    m["divergence"] = _r(max(abs(mod[k] - p) for k, p in (("home", ph), ("draw", pd), ("away", pa))))
+    return True
+
+
 def build(skip_backtest: bool = False, with_news: bool = True, with_schedule: bool = True) -> dict:
     started = time.time()
     client = FootballDataClient()
@@ -185,12 +223,14 @@ def build(skip_backtest: bool = False, with_news: bool = True, with_schedule: bo
         lg: {m.home for m in history[lg][-400:]} | {m.away for m in history[lg][-400:]} for lg in ratings
     }
     french_count = odds_api.attach(matches_out, french, teams_by_league) if french.get("leagues") else 0
+    french_reference = sum(_use_french_consensus(m, w_1x2, w_ou) for m in matches_out)
 
     generated_at = datetime.now(timezone.utc).isoformat()
     payload = {
         "generated_at": generated_at,
         "weights": {"model_1x2": w_1x2, "model_ou25": w_ou},
         "leagues": {code: {"name": name, "flag": flag} for code, (name, flag) in LEAGUES.items()},
+        "reference_odds_published": client.fixtures_published_at(),
         "french_odds": {
             "fetched_at": french.get("fetched_at"),
             "remaining_credits": french.get("remaining"),
@@ -213,6 +253,9 @@ def build(skip_backtest: bool = False, with_news: bool = True, with_schedule: bo
         for matches in history.values() for m in matches
         if m.played and m.kickoff >= recent_cutoff
     }
+    if with_schedule:  # ESPN scores arrive right after the final whistle (football-data: ~2x/week)
+        for m in schedule.recent_results(teams_by_league, now_uk.date(), days=4):
+            results.setdefault(m.key, [m.home_goals, m.away_goals])
     (SITE_DATA_DIR / "results.json").write_text(
         json.dumps({"generated_at": generated_at, "results": results}, ensure_ascii=False), encoding="utf-8"
     )
@@ -222,6 +265,7 @@ def build(skip_backtest: bool = False, with_news: bool = True, with_schedule: bo
         "leagues": len(ratings),
         "matches_with_odds": sum(1 for m in matches_out if m["market"]),
         "matches_with_french_odds": french_count,
+        "matches_with_french_reference": french_reference,
         "odds_api_remaining": french.get("remaining"),
         "odds_api_errors": french.get("errors", []),
         "unmatched_teams": unmatched_teams,

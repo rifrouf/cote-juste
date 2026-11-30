@@ -119,6 +119,9 @@ tests/         tests hors-ligne (données synthétiques)
 
 ## Limites connues
 
+- **Matchs « modèle seul »** (pas encore de cote de référence) : l'app affiche des probabilités indicatives mais **aucun ✅ ni mise**. Sur les tests, les « bons paris » repérés par le modèle seul perdent environ 18 %. Dès que des cotes existent (football-data, ou la médiane des bookmakers français avec la clé The Odds API), les conseils reviennent.
+- **Âge des cotes de référence** : football-data les relève à la publication du fichier (mardi ou vendredi). L'app affiche cette date et prévient au-delà de 2 jours : une blessure annoncée depuis n'y est pas intégrée.
+
 - **Cotes FDJ** : aucune source gratuite et autorisée ne les fournit, il faut donc les saisir. Le scraping de ParionsSport est exclu.
 - **Matchs à venir** : football-data.co.uk ne publie les affiches (avec cotes) qu'environ deux fois par semaine, le mardi et le vendredi. Les matchs des 8 prochains jours viennent donc aussi du calendrier public d'ESPN : gratuit, sans clé, mais non officiel, donc susceptible de changer. Tant que leurs cotes ne sont pas publiées, ces matchs sont marqués « cotes à venir · modèle seul ». Les noms d'équipes sont rapprochés automatiquement (126/126 matchs vérifiés, aucune erreur) ; un nom inconnu fait ignorer le match plutôt que risquer une confusion.
 - **Actualités** : ce sont des titres de presse filtrés par mots-clés, pas une liste officielle des absents. Google peut limiter les requêtes ; l'app continue alors sans actualités.

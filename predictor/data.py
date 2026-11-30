@@ -7,7 +7,8 @@ import io
 import logging
 import time
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
+from email.utils import parsedate_to_datetime
 from pathlib import Path
 
 import httpx
@@ -155,6 +156,9 @@ class FootballDataClient:
                 text = response.content.decode("utf-8-sig", errors="replace")
                 cache_file.parent.mkdir(parents=True, exist_ok=True)
                 cache_file.write_text(text, encoding="utf-8")
+                modified = response.headers.get("last-modified")
+                if modified:  # when the provider published this file (odds snapshot time)
+                    cache_file.with_suffix(".modified").write_text(modified, encoding="utf-8")
                 return text
             except httpx.HTTPError as exc:
                 last_error = exc
@@ -175,9 +179,18 @@ class FootballDataClient:
         return [m for m in parse_csv(text, league) if m.played]
 
     def fixtures(self) -> list[Match]:
+        has_date = (self.cache_dir / "fixtures.modified").exists()  # re-download once to learn it
         text = self._get(f"{FOOTBALL_DATA_BASE}/fixtures.csv", self.cache_dir / "fixtures.csv",
-                         max_age=timedelta(hours=3))
+                         max_age=timedelta(hours=3) if has_date else timedelta(0))
         return [m for m in parse_csv(text) if not m.played]
+
+    def fixtures_published_at(self) -> str | None:
+        """ISO UTC time football-data published the current fixtures (and their odds), if known."""
+        meta = self.cache_dir / "fixtures.modified"
+        try:
+            return parsedate_to_datetime(meta.read_text(encoding="utf-8").strip()).astimezone(timezone.utc).isoformat()
+        except (OSError, TypeError, ValueError):
+            return None
 
     def history(self, leagues: list[str], seasons: list[str]) -> dict[str, list[Match]]:
         current = seasons[-1]

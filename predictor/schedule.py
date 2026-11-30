@@ -196,5 +196,28 @@ def upcoming(known_teams: dict[str, set[str]], start: date, days: int, timeout: 
     return found, sorted(set(unmatched))
 
 
+def recent_results(known_teams: dict[str, set[str]], end: date, days: int = 4, timeout: float = 15.0,
+                   pause: float = 0.15) -> list[Match]:
+    """Finished matches of the last `days` days (ESPN publishes scores right after the game,
+    football-data only about twice a week): used to settle logged bets quickly."""
+    played: list[Match] = []
+    for league, teams in known_teams.items():
+        slug = ESPN_SLUGS.get(league)
+        if not slug or not teams:
+            continue
+        matcher = TeamMatcher(teams)
+        for offset in range(days + 1):
+            day = end - timedelta(days=offset)
+            try:
+                events = _events(slug, day, timeout)
+            except (httpx.HTTPError, ValueError) as exc:
+                logger.warning("ESPN results %s %s failed: %s", slug, day, exc)
+                continue
+            matches, _ = parse_events(events, league, matcher, include_played=True)
+            played.extend(m for m in matches if m.played)
+            time.sleep(pause)
+    return played
+
+
 def utc_today() -> date:
     return datetime.now(timezone.utc).date()
