@@ -1,0 +1,115 @@
+# Cote Juste
+
+Application mobile (PWA) d'aide à la décision pour les paris football : probabilités calculées scientifiquement, **cote minimale à exiger** sur ParionsSport (FDJ), actualités des équipes, suivi de vos paris. 100 % gratuit : aucune API payante, aucun serveur à louer.
+
+> Aide à la décision uniquement. Aucun modèle ne garantit de gain ; les paris comportent des risques (endettement, dépendance). Joueurs Info Service : 09 74 75 13 13.
+
+## Ce que fait l'application
+
+| Écran | Contenu |
+|---|---|
+| **Matchs** | Matchs à venir de 16 championnats européens, probabilités 1/N/2 et cote FDJ minimale pour chaque issue |
+| **Détail d'un match** | 10 marchés (1N2, double chance, ±2,5 buts, les deux équipes marquent). Vous tapez la cote FDJ, l'app calcule l'espérance de gain et la mise conseillée. On y trouve aussi la forme (xG), les confrontations, les actualités (absences signalées) et la comparaison modèle/marché |
+| **Suivi** | Journal de paris réglé automatiquement avec les résultats, bénéfice, ROI, limite de perte mensuelle, export/import |
+| **Méthode** | Résultats du backtest : précision, calibration, rentabilité réelle des stratégies, classement de force des équipes |
+| **Réglages** | Bankroll, marge de sécurité, fraction de Kelly, mise maximale, limite mensuelle |
+
+Vos réglages, cotes tapées et paris restent **sur votre téléphone** (stockage local du navigateur). Rien n'est envoyé ailleurs.
+
+## La méthode, en clair
+
+1. **Données gratuites** : [football-data.co.uk](https://www.football-data.co.uk) (4 saisons de résultats, xG, cotes d'une dizaine de bookmakers dont Pinnacle et la bourse Betfair, matchs à venir) et Google Actualités (RSS) pour les absences.
+2. **Deux estimations de probabilité** :
+   - **Modèle Dixon-Coles** : force d'attaque/défense par équipe, avantage du terrain, matchs récents pondérés (demi-vie 120 jours), xG mélangés aux buts quand ils existent, correction des petits scores.
+   - **Marché « sharp »** : cotes Pinnacle ou Betfair dont la marge est retirée par la méthode *power*. Celle-ci corrige le biais des outsiders, et c'est le backtest qui l'a départagée de la méthode proportionnelle.
+3. **Backtest walk-forward** (≈ 12 800 matchs, 2024 → aujourd'hui) : le modèle est réajusté chaque semaine avec les seuls matchs passés. Le poids modèle/marché est choisi sur la 1ʳᵉ moitié de la période et la rentabilité est mesurée sur la 2ᵉ.
+4. **Cote minimale FDJ** = cote juste × (1 + marge de sécurité). Un pari n'est conseillé que si la cote FDJ est au-dessus.
+5. **Mise** : quart de Kelly, plafonné à 2 % de la bankroll, sans martingale.
+
+### Résultats honnêtes (30/11/2026)
+
+- Précision (log loss, plus bas = mieux) : hasard 1,099 · modèle 1,011 · **marché 0,986**. Le marché sharp est meilleur dans les 16 championnats : le poids optimal du modèle est 0 %, donc l'app suit le marché et utilise le modèle comme second avis.
+- Calibration excellente : quand l'app annonce 30 %, l'issue arrive environ 30 % du temps.
+- Rentabilité : même en prenant la meilleure cote du marché, les résultats oscillent autour de zéro selon la période. Avec la cote moyenne, les occasions sont rarissimes. **Aucun avantage durable n'est prouvé.** La valeur de l'app : éviter les paris à espérance négative (fréquents à la FDJ, dont la marge est élevée), choisir les moins mauvais, discipliner les mises.
+
+## Mettre l'application en ligne (gratuit, une seule fois)
+
+1. Créez un compte sur [github.com](https://github.com) (gratuit).
+2. Créez un dépôt **public** vide, par exemple `cote-juste` (sans README).
+3. Envoyez ce dossier sur le dépôt (depuis `C:\Projets\sports-prediction-platform`) :
+
+   ```powershell
+   git add -A
+   ```
+   ```powershell
+   git commit -m "Cote Juste v2"
+   ```
+   ```powershell
+   git branch -M main
+   ```
+   ```powershell
+   git remote add origin https://github.com/VOTRE-PSEUDO/cote-juste.git
+   ```
+   ```powershell
+   git push -u origin main
+   ```
+
+4. Sur GitHub : **Settings → Pages → Source : GitHub Actions**.
+5. Onglet **Actions** → « Mise à jour des prédictions » → **Run workflow** (≈ 3 min).
+6. L'app est en ligne sur `https://VOTRE-PSEUDO.github.io/cote-juste/`. Ouvrez cette adresse sur le téléphone, puis :
+   - **Android (Chrome)** : menu ⋮ → « Installer l'application » ;
+   - **iPhone (Safari)** : Partager → « Sur l'écran d'accueil ».
+
+Ensuite tout est automatique : GitHub recalcule les prédictions chaque jour à 6 h et 16 h (heure de Paris), même si votre PC est éteint. Un « commit » vide est fait le 1ᵉʳ du mois pour que GitHub ne mette pas en pause les tâches planifiées.
+
+À savoir : sur un compte gratuit, la page est publique. Elle ne contient que des prédictions ; vos paris restent sur votre téléphone.
+
+## Utilisation sur le PC
+
+```powershell
+cd C:\Projets\sports-prediction-platform
+```
+```powershell
+.venv\Scripts\python.exe -m pip install -r requirements.txt
+```
+```powershell
+.venv\Scripts\python.exe -m predictor.build
+```
+```powershell
+.venv\Scripts\python.exe -m http.server 8765 --directory site
+```
+
+Puis ouvrez http://localhost:8765. Options de `predictor.build` : `--skip-backtest` (réutilise le dernier backtest, plus rapide) et `--no-news` (pas d'actualités).
+
+Tests :
+
+```powershell
+.venv\Scripts\python.exe -m pytest -q
+```
+
+## Structure
+
+```
+predictor/
+  config.py    championnats, saisons, paramètres du modèle
+  data.py      téléchargement + lecture des CSV football-data.co.uk (cache local)
+  model.py     modèle Dixon-Coles (pondération temporelle, xG, rho)
+  market.py    cotes ↔ probabilités (méthode power), espérance, Kelly
+  backtest.py  backtest walk-forward, calibration, stratégies
+  news.py      actualités Google News RSS, détection des absences
+  build.py     orchestre tout et écrit site/data/*.json
+  icons.py     génère les icônes de l'app
+site/          application web (HTML/CSS/JS sans dépendance, installable, hors-ligne)
+tests/         tests hors-ligne (données synthétiques)
+.github/workflows/update.yml   mise à jour quotidienne + publication GitHub Pages
+```
+
+## Limites connues
+
+- **Cotes FDJ** : aucune source gratuite et autorisée ne les fournit, il faut donc les saisir. Le scraping de ParionsSport est exclu.
+- **Matchs à venir** : football-data.co.uk publie les affiches environ deux fois par semaine (mardi et vendredi). En début de semaine, la liste peut être courte.
+- **Actualités** : ce sont des titres de presse filtrés par mots-clés, pas une liste officielle des absents. Google peut limiter les requêtes ; l'app continue alors sans actualités.
+- **Coupes d'Europe et coupes nationales** : non couvertes, puisque la forme est calculée sur le championnat seul.
+- **Basketball** : prévu dans une phase 2, si une source gratuite fiable (avec cotes) est trouvée.
+
+L'ancienne version (FastAPI/PostgreSQL/Celery) est sauvegardée dans `C:\Projets\sports-prediction-platform_backup_20261130_b`.

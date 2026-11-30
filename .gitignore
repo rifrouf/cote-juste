@@ -1,0 +1,10 @@
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+venv/
+*.egg-info/
+# downloaded CSVs and generated site data (rebuilt by GitHub Actions)
+data/
+site/data/
+.claude/

@@ -1,0 +1,210 @@
+"""Build the static site data: python -m predictor.build [--skip-backtest] [--no-news]."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import logging
+import time
+from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
+
+from predictor import backtest, model
+from predictor.config import LEAGUES, NEWS_DAYS, SITE_DATA_DIR, UPCOMING_DAYS, history_seasons
+from predictor.data import FootballDataClient, Match, Odds3
+from predictor.market import blend, implied_pair, implied_probabilities, margin
+from predictor.news import NewsClient
+
+logger = logging.getLogger("predictor.build")
+UK = ZoneInfo("Europe/London")
+
+MARKETS_1X2 = ("home", "draw", "away")
+
+
+def _uk_naive_now() -> datetime:
+    return datetime.now(UK).replace(tzinfo=None)
+
+
+def _to_utc_iso(kickoff_uk: datetime) -> str:
+    return kickoff_uk.replace(tzinfo=UK).astimezone(timezone.utc).isoformat()
+
+
+def _odds_dict(odds: Odds3 | None) -> dict | None:
+    return None if odds is None else {"home": odds.home, "draw": odds.draw, "away": odds.away}
+
+
+def _r(x: float | None, nd: int = 4) -> float | None:
+    return None if x is None else round(float(x), nd)
+
+
+def _form(team: str, played: list[Match], before: datetime, n: int = 5) -> list[dict]:
+    rows = [m for m in played if m.kickoff < before and team in (m.home, m.away)][-n:]
+    out = []
+    for m in reversed(rows):
+        home = m.home == team
+        gf, ga = (m.home_goals, m.away_goals) if home else (m.away_goals, m.home_goals)
+        xgf = m.home_xg if home else m.away_xg
+        xga = m.away_xg if home else m.home_xg
+        out.append(
+            {
+                "date": m.kickoff.date().isoformat(),
+                "opponent": m.away if home else m.home,
+                "venue": "D" if home else "E",
+                "score": f"{gf}-{ga}",
+                "result": "V" if gf > ga else ("N" if gf == ga else "D"),
+                "xg": [_r(xgf, 2), _r(xga, 2)] if xgf is not None and xga is not None else None,
+            }
+        )
+    return out
+
+
+def _h2h(home: str, away: str, played: list[Match], n: int = 5) -> list[dict]:
+    rows = [m for m in played if {m.home, m.away} == {home, away}][-n:]
+    return [
+        {"date": m.kickoff.date().isoformat(), "home": m.home, "away": m.away,
+         "score": f"{m.home_goals}-{m.away_goals}"}
+        for m in reversed(rows)
+    ]
+
+
+def build(skip_backtest: bool = False, with_news: bool = True) -> dict:
+    started = time.time()
+    client = FootballDataClient()
+    seasons = history_seasons()
+    leagues = list(LEAGUES)
+    logger.info("Downloading history %s for %d leagues", seasons, len(leagues))
+    history = client.history(leagues, seasons)
+    fixtures = client.fixtures()
+
+    SITE_DATA_DIR.mkdir(parents=True, exist_ok=True)
+    backtest_file = SITE_DATA_DIR / "backtest.json"
+    if skip_backtest and backtest_file.exists():
+        summary = json.loads(backtest_file.read_text(encoding="utf-8"))
+    else:
+        logger.info("Running walk-forward backtest")
+        start = datetime(int("20" + seasons[1][:2]), 7, 1)
+        summary = backtest.summarize(backtest.run(history, start))
+        summary["generated_at"] = datetime.now(timezone.utc).isoformat()
+        backtest_file.write_text(json.dumps(summary, ensure_ascii=False, indent=1), encoding="utf-8")
+    weights = summary.get("weights", {"model_1x2": 0.0, "model_ou25": 0.0})
+    w_1x2, w_ou = float(weights["model_1x2"]), float(weights["model_ou25"])
+
+    now_uk = _uk_naive_now()
+    ratings: dict[str, model.Ratings] = {}
+    for league in leagues:
+        try:
+            ratings[league] = model.fit(history.get(league, []), now_uk, league)
+        except ValueError as exc:
+            logger.warning("%s", exc)
+
+    upcoming = [
+        m for m in fixtures
+        if m.league in ratings and now_uk - timedelta(hours=2) <= m.kickoff <= now_uk + timedelta(days=UPCOMING_DAYS)
+    ]
+    upcoming.sort(key=lambda m: (m.kickoff, m.league))
+    news = NewsClient() if with_news else None
+
+    matches_out = []
+    for m in upcoming:
+        r = ratings[m.league]
+        played = history[m.league]
+        matrix = r.score_matrix(m.home, m.away)
+        mod = model.markets(matrix)
+        mkt_1x2 = implied_probabilities(m.odds_ref) if m.odds_ref else None
+        mkt_ou = implied_pair(*m.ou25_avg) if m.ou25_avg else None
+
+        final = {k: blend(mod[k], mkt_1x2[i] if mkt_1x2 else None, w_1x2) for i, k in enumerate(MARKETS_1X2)}
+        total = sum(final.values())
+        final = {k: v / total for k, v in final.items()}
+        final["over25"] = blend(mod["over25"], mkt_ou[0] if mkt_ou else None, w_ou)
+        final["under25"] = 1 - final["over25"]
+        final["btts_yes"], final["btts_no"] = mod["btts_yes"], mod["btts_no"]
+        final["home_or_draw"] = final["home"] + final["draw"]
+        final["away_or_draw"] = final["away"] + final["draw"]
+        final["home_or_away"] = final["home"] + final["away"]
+
+        lam, mu = r.expected_goals(m.home, m.away)
+        divergence = max(abs(mod[k] - mkt_1x2[i]) for i, k in enumerate(MARKETS_1X2)) if mkt_1x2 else None
+        team_news = {"home": [], "away": []}
+        if news is not None and m.kickoff <= now_uk + timedelta(days=NEWS_DAYS):
+            team_news = {"home": news.team_news(m.home, m.league), "away": news.team_news(m.away, m.league)}
+
+        matches_out.append(
+            {
+                "id": m.key,
+                "league": m.league,
+                "kickoff": _to_utc_iso(m.kickoff),
+                "home": m.home,
+                "away": m.away,
+                "expected_goals": [_r(lam, 2), _r(mu, 2)],
+                "top_scores": model.top_scores(matrix, 4),
+                "prob": {k: _r(v) for k, v in final.items()},
+                "model": {k: _r(v) for k, v in mod.items()},
+                "market": (
+                    {"home": _r(mkt_1x2[0]), "draw": _r(mkt_1x2[1]), "away": _r(mkt_1x2[2]),
+                     "over25": _r(mkt_ou[0]) if mkt_ou else None, "under25": _r(mkt_ou[1]) if mkt_ou else None}
+                    if mkt_1x2 else None
+                ),
+                "reference_source": m.odds_ref_source,
+                "odds": {
+                    "reference": _odds_dict(m.odds_ref),
+                    "average": _odds_dict(m.odds_avg),
+                    "best": _odds_dict(m.odds_max),
+                    "ou25_average": list(m.ou25_avg) if m.ou25_avg else None,
+                    "average_margin": _r(margin(m.odds_avg)) if m.odds_avg else None,
+                },
+                "divergence": _r(divergence),
+                "known_teams": [r.knows(m.home), r.knows(m.away)],
+                "form": {"home": _form(m.home, played, m.kickoff), "away": _form(m.away, played, m.kickoff)},
+                "h2h": _h2h(m.home, m.away, played),
+                "news": team_news,
+            }
+        )
+
+    generated_at = datetime.now(timezone.utc).isoformat()
+    payload = {
+        "generated_at": generated_at,
+        "weights": {"model_1x2": w_1x2, "model_ou25": w_ou},
+        "leagues": {code: {"name": name, "flag": flag} for code, (name, flag) in LEAGUES.items()},
+        "matches": matches_out,
+    }
+    (SITE_DATA_DIR / "predictions.json").write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+    tables = {
+        code: {"fitted_at": r.fitted_at.isoformat(), "home_advantage": _r(r.home_adv, 3), "rho": _r(r.rho, 3),
+               "teams": r.table()}
+        for code, r in ratings.items()
+    }
+    (SITE_DATA_DIR / "ratings.json").write_text(json.dumps(tables, ensure_ascii=False), encoding="utf-8")
+    # Recent results, keyed like match ids, so the app can settle logged bets automatically.
+    recent_cutoff = now_uk - timedelta(days=21)
+    results = {
+        m.key: [m.home_goals, m.away_goals]
+        for matches in history.values() for m in matches
+        if m.played and m.kickoff >= recent_cutoff
+    }
+    (SITE_DATA_DIR / "results.json").write_text(
+        json.dumps({"generated_at": generated_at, "results": results}, ensure_ascii=False), encoding="utf-8"
+    )
+    info = {
+        "generated_at": generated_at,
+        "matches": len(matches_out),
+        "leagues": len(ratings),
+        "news_requests_failed": news.failures if news else None,
+        "duration_seconds": round(time.time() - started, 1),
+    }
+    logger.info("Build done: %s", info)
+    return info
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--skip-backtest", action="store_true", help="reuse site/data/backtest.json if present")
+    parser.add_argument("--no-news", action="store_true", help="do not query Google News")
+    args = parser.parse_args()
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+    logging.getLogger("httpx").setLevel(logging.WARNING)
+    print(json.dumps(build(skip_backtest=args.skip_backtest, with_news=not args.no_news), indent=1))
+
+
+if __name__ == "__main__":
+    main()

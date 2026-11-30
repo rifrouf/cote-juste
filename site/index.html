@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Cote Juste</title>
+  <meta name="description" content="Probabilités football, cotes justes et suivi de paris — aide à la décision.">
+  <meta name="theme-color" content="#0f766e">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icons/icon-192.png" type="image/png">
+  <link rel="apple-touch-icon" href="icons/icon-192.png">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="Cote Juste">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">Cote Juste</div>
+    <div class="updated" id="updated">Chargement…</div>
+  </header>
+
+  <main id="view" aria-live="polite"></main>
+
+  <div class="sheet-backdrop" id="sheetBackdrop" hidden></div>
+  <section class="sheet" id="sheet" hidden aria-modal="true" role="dialog"></section>
+
+  <nav class="tabbar" aria-label="Navigation">
+    <button data-tab="matches" class="active"><span class="ico">⚽</span>Matchs</button>
+    <button data-tab="journal"><span class="ico">📒</span>Suivi</button>
+    <button data-tab="method"><span class="ico">🔬</span>Méthode</button>
+    <button data-tab="settings"><span class="ico">⚙️</span>Réglages</button>
+  </nav>
+
+  <script src="app.js"></script>
+</body>
+</html>

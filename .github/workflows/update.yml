@@ -1,0 +1,72 @@
+name: Mise à jour des prédictions
+
+on:
+  schedule:
+    - cron: "0 5 * * *"    # every day 05:00 UTC (06:00/07:00 Paris)
+    - cron: "0 15 * * *"   # every day 15:00 UTC: fresher news and odds before evening games
+  workflow_dispatch: {}     # manual "Run workflow" button
+  push:
+    branches: [main]
+
+permissions:
+  contents: write   # monthly keep-alive commit (GitHub pauses schedules after 60 idle days)
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Installer les dépendances
+        run: pip install -r requirements.txt
+
+      - name: Tests
+        run: python -m pytest -q
+
+      - name: Cache des CSV football-data (saisons passées)
+        uses: actions/cache@v4
+        with:
+          path: data/cache
+          key: football-data-${{ github.run_id }}
+          restore-keys: football-data-
+
+      - name: Calculer les prédictions
+        run: python -m predictor.build
+
+      - uses: actions/configure-pages@v5
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+
+      - name: Keep-alive mensuel
+        if: github.event_name == 'schedule' && github.event.schedule == '0 5 * * *'
+        run: |
+          if [ "$(date -u +%d)" = "01" ]; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git commit --allow-empty -m "keep-alive: scheduled updates stay enabled"
+            git push
+          fi
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4
