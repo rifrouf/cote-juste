@@ -558,29 +558,6 @@ function closeDetail() {
   if (state.tab === "journal") render();
 }
 
-function pickCandidates() {
-  const out = [];
-  const now = Date.now();
-  for (const m of state.data.matches) {
-    if (!m.market || new Date(m.kickoff).getTime() <= now) continue;
-    const best = m.odds?.best || {};
-    const avg = m.odds?.average || {};
-    for (const key of ["home", "draw", "away"]) {
-      const p = m.prob[key];
-      if (!p || !best[key]) continue;
-      out.push({ m, key, p, best: best[key], avg: avg[key], edgeBest: p * best[key] - 1, edgeAvg: avg[key] ? p * avg[key] - 1 : null });
-    }
-    const ou = m.odds?.ou25_average;
-    if (ou) {
-      [["over25", ou[0]], ["under25", ou[1]]].forEach(([key, price]) => {
-        const p = m.prob[key];
-        if (p) out.push({ m, key, p, best: price, avg: price, edgeBest: p * price - 1, edgeAvg: p * price - 1 });
-      });
-    }
-  }
-  return out.filter((c) => c.edgeBest >= -0.01).sort((a, b) => b.edgeBest - a.edgeBest).slice(0, 30);
-}
-
 function comboBlock() {
   const legs = state.combo;
   if (!legs.length) {
@@ -609,68 +586,184 @@ function comboBlock() {
   </div>`;
 }
 
-function frPicks() {
-  const out = [];
-  const now = Date.now();
+/* ------------------------------------------------------------------ "Aujourd'hui" tab */
+const LEG_MARKETS = ["home", "draw", "away", "home_or_draw", "away_or_draw", "home_or_away", "over25", "under25"];
+const COMBO_TARGETS = [1.5, 2, 3, 5, 10];
+const WINDOWS = { today: "Aujourd'hui", tomorrow: "Demain", "3d": "3 jours" };
+const dayKey = (d) => new Intl.DateTimeFormat("fr-CA", { timeZone: tzParis }).format(d);
+
+function inWindow(m, win) {
+  const k = new Date(m.kickoff);
+  const now = new Date();
+  if (k <= now) return false;
+  if (win === "today") return dayKey(k) === dayKey(now);
+  if (win === "tomorrow") return dayKey(k) === dayKey(new Date(now.getTime() + 864e5));
+  return k - now <= 3 * 864e5;
+}
+
+/* Price you can expect: your French bookmakers if known (real), else the market average (estimate). */
+function estOdds(m, key) {
+  const fr = bestFr(m, key);
+  if (fr) return { odds: fr.odds, src: fr.book, real: true };
+  const a = m.odds?.average;
+  if (a && a[key]) return { odds: a[key], src: "moyenne marché", real: false };
+  const pair = { home_or_draw: ["home", "draw"], away_or_draw: ["away", "draw"], home_or_away: ["home", "away"] }[key];
+  if (pair && a && a[pair[0]] && a[pair[1]]) return { odds: 1 / (1 / a[pair[0]] + 1 / a[pair[1]]), src: "estimée", real: false };
+  const ou = m.odds?.ou25_average;
+  if (ou && key === "over25") return { odds: ou[0], src: "moyenne marché", real: false };
+  if (ou && key === "under25") return { odds: ou[1], src: "moyenne marché", real: false };
+  return null;
+}
+
+function dayLegs(win) {
+  const legs = [];
   for (const m of state.data.matches) {
-    // Model-only matches are excluded: backtest shows their "value" signals lose ~18 %.
-    if (!m.french_odds || !m.market || new Date(m.kickoff).getTime() <= now) continue;
-    for (const key of FR_MARKETS) {
+    if (!m.market || !inWindow(m, win)) continue; // model-only matches never feed advice (audit)
+    for (const key of LEG_MARKETS) {
       const p = m.prob[key];
-      const fr = bestFr(m, key);
-      if (!p || !fr) continue;
-      const ev = p * fr.odds - 1;
-      if (ev >= state.settings.minEdge) out.push({ m, key, p, fr, ev });
+      const e = estOdds(m, key);
+      if (!p || !e || e.odds <= 1.04) continue;
+      legs.push({ m, key, p, o: e.odds, src: e.src, real: e.real, ev: p * e.odds - 1 });
     }
   }
-  return out.sort((a, b) => b.ev - a.ev);
+  return legs;
+}
+
+/* Highest-probability selection whose total odds reach `target`, one leg per match, up to 4 legs.
+   Maths: each extra leg adds a bookmaker margin, so fewer legs is always better at equal odds. */
+function bestCombo(legs, target, minLegs = 1) {
+  // Any leg can matter (a 46 % single at 2.04 beats two 67 % legs), so keep a wide pool;
+  // the probability-bound pruning below keeps the search fast.
+  const pool = legs.filter((l) => l.p >= 0.15 && l.o >= 1.08).sort((a, b) => b.p - a.p).slice(0, 60);
+  let best = null;
+  const walk = (start, chosen, prob, odds) => {
+    if (chosen.length >= minLegs && odds >= target) {
+      if (!best || prob > best.prob + 1e-9 || (Math.abs(prob - best.prob) < 1e-9 && odds > best.odds)) {
+        best = { legs: [...chosen], prob, odds };
+      }
+      return;
+    }
+    if (chosen.length >= 4) return;
+    for (let i = start; i < pool.length; i++) {
+      const l = pool[i];
+      if (chosen.some((c) => c.m.id === l.m.id)) continue;
+      if (best && prob * l.p <= best.prob) continue; // cannot beat the best anymore
+      chosen.push(l);
+      walk(i + 1, chosen, prob * l.p, odds * l.o);
+      chosen.pop();
+    }
+  };
+  walk(0, [], 1, 1);
+  return best;
+}
+
+function ticketText(c) {
+  const lines = c.legs.map((l, i) => `${i + 1}) ${l.m.home} – ${l.m.away} (${fmtShort.format(new Date(l.m.kickoff))}) : ${MARKETS.find((x) => x.key === l.key).label} @ ${odd(l.o)}`);
+  return `Ticket Cote Juste\n${lines.join("\n")}\nCote totale ≈ ${odd(c.odds)} · ${pct(c.prob)} de chances`;
+}
+
+function logTicket(c, odds, stake) {
+  const now = new Date().toISOString();
+  if (c.legs.length === 1) {
+    const l = c.legs[0];
+    state.bets.unshift({
+      id: `${Date.now()}`, matchId: l.m.id, league: l.m.league, kickoff: l.m.kickoff, home: l.m.home, away: l.m.away,
+      market: l.key, label: MARKETS.find((x) => x.key === l.key).label, book: l.real ? l.src : undefined,
+      odds, stake, prob: l.p, ev: l.p * odds - 1, status: "pending", createdAt: now,
+    });
+  } else {
+    state.bets.unshift({
+      id: `${Date.now()}`, matchId: null, league: null, kickoff: c.legs.map((l) => l.m.kickoff).sort().at(-1),
+      legs: c.legs.map((l) => ({ matchId: l.m.id, home: l.m.home, away: l.m.away, market: l.key, label: MARKETS.find((x) => x.key === l.key).label, o: l.o })),
+      label: `Combiné ×${c.legs.length}`, odds, stake, prob: c.prob, ev: c.prob * odds - 1, status: "pending", createdAt: now,
+    });
+  }
+  store.set("bets", state.bets);
+}
+
+function comboCard(c, title, id) {
+  const ev = c.prob * c.odds - 1;
+  const value = ev >= state.settings.minEdge && c.legs.every((l) => l.real);
+  const stake = value ? stakeFor(c.prob, c.odds) : Math.round(Math.min(0.01, state.settings.maxStakePct) * state.settings.bankroll * 100) / 100;
+  const gain = stake * (c.odds - 1);
+  return `<div class="card" id="${id}">
+    <div class="row" style="justify-content:space-between"><b>${title}</b><span class="pill ${value ? "" : "neutral"}">${pct(c.prob)} de chances</span></div>
+    ${c.legs.map((l) => `<div class="leg"><span>${esc(l.m.home)} – ${esc(l.m.away)}<br><span class="muted small">${esc(MARKETS.find((x) => x.key === l.key).label)} · ${pct(l.p)} · ${fmtShort.format(new Date(l.m.kickoff))}</span></span>
+      <span class="num" style="text-align:right">${odd(l.o)}<br><span class="muted small">${esc(l.src)}</span></span></div>`).join("")}
+    <div class="row" style="justify-content:space-between;margin-top:8px"><span>Cote totale ${c.legs.some((l) => !l.real) ? "estimée" : ""}</span><b class="num">${odd(c.odds)}</b></div>
+    <div class="row" style="justify-content:space-between"><span>Cote juste (sans marge)</span><span class="num">${odd(1 / c.prob)}</span></div>
+    <div class="row" style="justify-content:space-between"><span>Espérance</span><span class="num ${ev >= 0 ? "pos" : "neg"}">${signedPct(ev)}</span></div>
+    <div class="notice ${value ? "info" : "warn"} small" style="margin-bottom:6px">${value
+      ? `✅ Rentable en moyenne. Mise conseillée <b>${eur(stake)}</b> → gain possible ${eur(gain)}.`
+      : `Mise plaisir uniquement : <b>${eur(stake)}</b> max (gain possible ${eur(gain)}). En moyenne le bookmaker garde ${signedPct(-ev).replace("+", "")} de la mise sur ce ticket.`}</div>
+    <div class="row"><button class="btn small" data-copy="${id}">Copier le ticket</button>
+      <button class="btn small secondary" data-play="${id}" data-stake="${stake}">J'ai joué ce ticket</button></div>
+  </div>`;
 }
 
 function viewPicks() {
-  const cands = pickCandidates();
+  const win = store.get("todayWindow", "today");
+  const target = store.get("comboTarget", 2);
+  const legs = dayLegs(win);
   const minEdge = state.settings.minEdge;
-  const fr = frPicks();
-  const frInfo = state.data.french_odds;
-  let frHtml = "";
-  if (frInfo?.fetched_at) {
-    frHtml = `<h2>✅ Chez vos bookmakers</h2>` + (fr.length
-      ? fr.map((c) => {
-          const mk = MARKETS.find((x) => x.key === c.key);
-          return `<article class="card pick" data-match="${esc(c.m.id)}">
-            <div><div class="match-head"><span>${esc(leagueLabel(c.m.league))} · ${fmtShort.format(new Date(c.m.kickoff))}</span></div>
-              <div style="font-weight:650;margin:3px 0">${esc(c.m.home)} – ${esc(c.m.away)}</div>
-              <div class="small">${esc(mk.label)} · proba ${pct(c.p)}${c.m.market ? "" : " · modèle seul"}</div></div>
-            <div class="side"><div class="pill">${esc(c.fr.book)} ${odd(c.fr.odds)}</div>
-              <div class="num" style="font-weight:750;margin-top:4px">${signedPct(c.ev)}</div>
-              <div class="muted small">min ${odd(minOdds(c.p))} · mise ${eur(stakeFor(c.p, c.fr.odds))}</div></div>
-          </article>`;
-        }).join("")
-      : `<div class="card small muted">Aucune cote au-dessus du minimum chez vos bookmakers (relevé du ${fmtShort.format(new Date(frInfo.fetched_at))}). C'est fréquent : ne pas parier est alors le bon choix.</div>`);
-    if (frInfo.errors?.length) frHtml += `<p class="muted small">Relevé incomplet : ${esc(frInfo.errors.join(", "))}.</p>`;
-  }
-  let html = limitBanner() + frHtml + `<h2>À vérifier sur ParionsSport</h2><div class="notice info small">
-    <b>Où regarder en priorité.</b> Issues pour lesquelles d'autres bookmakers paient déjà au moins la cote juste. Si la cote FDJ dépasse la « min FDJ », c'est un ✅. Les autres matchs ont rarement de la valeur à la FDJ.</div>`;
-  if (!cands.length) {
-    html += `<div class="empty">Aucune piste pour l'instant.<br><span class="small">Les cotes du marché sont publiées vers le mardi et le vendredi.</span></div>`;
-  } else {
-    html += cands.map((c) => {
-      const k = new Date(c.m.kickoff);
-      const mk = MARKETS.find((x) => x.key === c.key);
-      const strong = c.edgeAvg != null && c.edgeAvg >= minEdge;
-      const tag = strong
-        ? `<span class="pill">même la cote moyenne suffit</span>`
-        : c.edgeBest >= minEdge ? `<span class="pill neutral">meilleure cote ≥ min</span>` : `<span class="pill neutral">proche de la cote juste</span>`;
-      return `<article class="card pick" data-match="${esc(c.m.id)}">
-        <div><div class="match-head"><span>${esc(leagueLabel(c.m.league))} · ${fmtShort.format(k)}</span></div>
-          <div style="font-weight:650;margin:3px 0">${esc(c.m.home)} – ${esc(c.m.away)}</div>
-          <div class="small">${esc(mk.label)} · proba ${pct(c.p)}</div>
-          <div style="margin-top:4px">${tag}</div></div>
-        <div class="side"><div class="muted small">min FDJ</div><div style="font-size:18px;font-weight:750" class="num">${odd(minOdds(c.p))}</div>
-          <div class="muted small num">marché ${odd(c.best)}${c.avg && c.avg !== c.best ? ` · moy. ${odd(c.avg)}` : ""}</div></div>
+  const nMarket = new Set(legs.map((l) => l.m.id)).size;
+  const nAll = state.data.matches.filter((m) => inWindow(m, win)).length;
+  const chipsWin = Object.entries(WINDOWS).map(([k, v]) => `<button class="chip ${k === win ? "active" : ""}" data-window="${k}">${v}</button>`).join("");
+  let html = limitBanner() + `<div class="chips">${chipsWin}</div>
+    <p class="muted small" style="margin:0 0 6px">${nAll} matchs · ${nMarket} avec cotes de référence (seuls ceux-là servent aux conseils).</p>`;
+
+  // 1. Bets to place (real prices from your bookmakers only)
+  const toPlay = legs.filter((l) => l.real && l.ev >= minEdge).sort((a, b) => b.ev - a.ev);
+  state.todayPicks = toPlay;
+  html += `<h2>1. À jouer</h2>`;
+  if (toPlay.length) {
+    html += toPlay.map((l, i) => {
+      const mk = MARKETS.find((x) => x.key === l.key);
+      const stake = stakeFor(l.p, l.o);
+      return `<article class="card pick" data-match="${esc(l.m.id)}">
+        <div><div class="match-head"><span>${esc(leagueLabel(l.m.league))} · ${fmtShort.format(new Date(l.m.kickoff))}</span></div>
+          <div style="font-weight:650;margin:3px 0">${esc(l.m.home)} – ${esc(l.m.away)}</div>
+          <div class="small">${esc(mk.label)} · ${pct(l.p)} de chances</div></div>
+        <div class="side"><div class="pill">${esc(l.src)} ${odd(l.o)}</div>
+          <div class="num" style="font-weight:750;margin-top:4px">mise ${eur(stake)}</div>
+          <div class="muted small">espérance ${signedPct(l.ev)}</div>
+          <button class="mini" data-single="${i}" data-stake="${stake}">J'ai joué</button></div>
       </article>`;
     }).join("");
+  } else {
+    html += `<div class="card small">${state.data.french_odds?.fetched_at
+      ? "Aucun pari rentable chez vos bookmakers sur cette période. <b>Ne pas parier est le bon choix aujourd'hui</b>, sauf cote boostée (voir plus bas)."
+      : "Pour que l'app trouve <b>seule</b> les paris à jouer et leur mise, il lui faut les cotes Winamax/Betclic/Unibet (clé gratuite The Odds API, voir README). En attendant, vérifiez la liste ci-dessous sur ParionsSport."}</div>`;
   }
-  html += `<h2>Combiné en cours</h2>${comboBlock()}
+
+  // 2. To check on ParionsSport
+  const toCheck = legs.filter((l) => ["home", "draw", "away", "over25", "under25"].includes(l.key))
+    .sort((a, b) => b.ev - a.ev).slice(0, 6);
+  html += `<h2>2. À vérifier sur ParionsSport</h2>`;
+  html += toCheck.length
+    ? `<div class="card" style="padding:6px 12px">${toCheck.map((l) => `<div class="leg" data-match="${esc(l.m.id)}" style="cursor:pointer"><span>${esc(l.m.home)} – ${esc(l.m.away)}<br><span class="muted small">${esc(MARKETS.find((x) => x.key === l.key).label)} · ${pct(l.p)}</span></span>
+        <span style="text-align:right"><span class="muted small">jouer si FDJ ≥</span><br><b class="num" style="font-size:17px">${odd(minOdds(l.p))}</b></span></div>`).join("")}
+        <p class="muted small" style="margin:6px 0">Les plus proches d'être rentables. Si la cote FDJ est au moins égale, c'est un ✅ : ouvrez le match pour la mise.</p></div>`
+    : `<div class="card small muted">Aucun match avec cotes de référence sur cette période (elles sont publiées vers le mardi et le vendredi). Essayez « 3 jours ».</div>`;
+
+  // 3. Combo of the day
+  const chipsTarget = COMBO_TARGETS.map((t) => `<button class="chip ${t === target ? "active" : ""}" data-target="${t}">cote ≥ ${odd(t)}</button>`).join("");
+  html += `<h2>3. Le ticket le plus sûr</h2><div class="chips">${chipsTarget}</div>`;
+  const best = bestCombo(legs, target, 1);
+  const bestMulti = bestCombo(legs, target, 2);
+  state.todayCombos = { best, bestMulti };
+  if (!best) {
+    html += `<div class="card small muted">Pas assez de matchs avec cotes pour atteindre une cote de ${odd(target)} sur cette période.</div>`;
+  } else {
+    html += comboCard(best, best.legs.length === 1 ? "Pari simple le plus sûr" : `Combiné ${best.legs.length} matchs`, "ticket-best");
+    if (best.legs.length === 1 && bestMulti) {
+      html += `<p class="muted small">Combiné le plus sûr pour la même cote : ${pct(bestMulti.prob)} de chances seulement (contre ${pct(best.prob)} en simple). Chaque match ajouté ajoute une marge du bookmaker.</p>`
+        + comboCard(bestMulti, `Combiné ${bestMulti.legs.length} matchs`, "ticket-multi");
+    }
+  }
+  html += `<p class="muted small">« Le plus sûr » = la plus forte probabilité de passer pour la cote visée. Une cote plus haute rapporte plus mais passe moins souvent : à espérance égale, on ne peut pas avoir les deux.</p>`;
+
+  html += `<h2>4. Mon combiné perso</h2>${comboBlock()}
     <h2>Freebets et cotes boostées</h2>
     <div class="card small">
       <p><b>Cote boostée</b> : ouvrez le match, choisissez « Cote boostée » et tapez la cote. Les boosts dépassent souvent la cote juste : c'est la source de valeur la plus fréquente à la FDJ.</p>
@@ -839,8 +932,50 @@ document.addEventListener("click", (e) => {
   const chip = e.target.closest("[data-league]");
   if (chip) { state.league = chip.dataset.league; return render(); }
   const card = e.target.closest("[data-match]");
-  if (card) return openDetail(card.dataset.match);
+  if (card && !e.target.closest("button")) return openDetail(card.dataset.match);
   if (e.target.id === "sheetBackdrop") return closeDetail();
+  const winChip = e.target.closest("[data-window]");
+  if (winChip) { store.set("todayWindow", winChip.dataset.window); return render(); }
+  const targetChip = e.target.closest("[data-target]");
+  if (targetChip) { store.set("comboTarget", Number(targetChip.dataset.target)); return render(); }
+  const copyBtn = e.target.closest("[data-copy]");
+  if (copyBtn) {
+    const c = copyBtn.dataset.copy === "ticket-best" ? state.todayCombos?.best : state.todayCombos?.bestMulti;
+    if (!c) return;
+    const text = ticketText(c);
+    (navigator.clipboard?.writeText(text) ?? Promise.reject()).then(
+      () => { copyBtn.textContent = "Copié ✓"; },
+      () => { prompt("Copiez le ticket :", text); },
+    );
+    return;
+  }
+  const playBtn = e.target.closest("[data-play]");
+  if (playBtn) {
+    const c = playBtn.dataset.play === "ticket-best" ? state.todayCombos?.best : state.todayCombos?.bestMulti;
+    if (!c) return;
+    const rawOdds = prompt("Cote obtenue sur ParionsSport (totale) :", odd(c.odds));
+    const o = parseOdds(rawOdds ?? "");
+    if (!o) return;
+    const rawStake = prompt("Mise (€) :", playBtn.dataset.stake);
+    const stake = parseFloat(String(rawStake ?? "").replace(",", "."));
+    if (!(stake > 0)) return;
+    logTicket(c, o, stake);
+    playBtn.textContent = "Ajouté au suivi ✓";
+    playBtn.disabled = true;
+    return;
+  }
+  const singleBtn = e.target.closest("[data-single]");
+  if (singleBtn) {
+    const l = state.todayPicks?.[Number(singleBtn.dataset.single)];
+    if (!l) return;
+    const rawStake = prompt(`Mise chez ${l.src} à ${odd(l.o)} (€) :`, singleBtn.dataset.stake);
+    const stake = parseFloat(String(rawStake ?? "").replace(",", "."));
+    if (!(stake > 0)) return;
+    logTicket({ legs: [l], prob: l.p, odds: l.o }, l.o, stake);
+    singleBtn.textContent = "Ajouté ✓";
+    singleBtn.disabled = true;
+    return;
+  }
   const unleg = e.target.closest("[data-unleg]");
   if (unleg) {
     state.combo.splice(Number(unleg.dataset.unleg), 1);
