@@ -33,6 +33,17 @@ Vos réglages, cotes tapées et paris restent **sur votre téléphone** (stockag
 - Calibration excellente : quand l'app annonce 30 %, l'issue arrive environ 30 % du temps.
 - Rentabilité : même en prenant la meilleure cote du marché, les résultats oscillent autour de zéro selon la période. Avec la cote moyenne, les occasions sont rarissimes. **Aucun avantage durable n'est prouvé.** La valeur de l'app : éviter les paris à espérance négative (fréquents à la FDJ, dont la marge est élevée), choisir les moins mauvais, discipliner les mises.
 
+## Ce que font les professionnels, et ce que l'app en reprend
+
+| Méthode des pros | Dans l'app |
+|---|---|
+| Modèles de prix sur données payantes (compos, joueurs) | Hors de portée gratuitement. Le marché sert de référence (le backtest montre qu'il bat notre modèle) |
+| Comparer chaque bookmaker à un consensus « sharp » (méthode Kaunitz 2017) | « À jouer » : prix réel de vos bookmakers contre la probabilité sans marge |
+| Arbitrage (surebets) | Détecteur automatique sur vos 5 bookmakers + cotes FDJ saisies. Rarissime en France : le taux de retour aux joueurs y est plafonné par la loi |
+| Conversion des bonus et freebets en couvrant ailleurs (*matched betting*) | « Convertir un freebet » : mises de couverture calculées, environ 50 % de la valeur du freebet en gain garanti, quel que soit le résultat |
+| Kelly fractionnaire + plafond d'exposition du portefeuille | 1/4 Kelly, 2 % maximum par pari, 10 % maximum pour tous les paris simultanés |
+| Suivi de la CLV (cote obtenue contre dernière cote avant le match) | CLV par pari et CLV moyenne dans Suivi : l'indicateur le plus fiable qu'une méthode fonctionne |
+
 ## Mettre l'application en ligne (gratuit, une seule fois)
 
 1. Créez un compte sur [github.com](https://github.com) (gratuit).

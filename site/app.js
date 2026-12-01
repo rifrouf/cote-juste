@@ -7,6 +7,7 @@ const DEFAULT_SETTINGS = {
   minEdge: 0.05,          // minimum expected value required (5 %)
   kellyFraction: 0.25,    // quarter Kelly
   maxStakePct: 0.02,      // never more than 2 % of bankroll on one bet
+  dailyExposure: 0.10,    // all simultaneous recommended bets together: at most 10 % of bankroll
   monthlyLossLimit: 50,   // €
   books: ["Winamax", "Betclic", "Unibet", "PMU", "NetBet"],  // French bookmakers the user can bet with
 };
@@ -123,6 +124,7 @@ async function load() {
     state.ratings = rt;
     state.results = rs.results || {};
     settleBets();
+    updateClv();
   } catch (err) {
     $("#updated").textContent = "Données indisponibles";
     $("#view").innerHTML = `<div class="notice bad">Impossible de charger les données (${esc(err.message)}). Vérifiez la connexion puis rechargez.</div>`;
@@ -151,6 +153,29 @@ function outcomeWon(market, hg, ag) {
     default: return null;
   }
 }
+
+/* Closing line value: until kick-off, keep the latest fair probability of each pending bet.
+   CLV = odds taken x latest fair probability - 1. Positive on average = you beat the market,
+   the most reliable sign (used by professionals) that a method works, long before results do. */
+function updateClv() {
+  const byId = new Map(state.data.matches.map((m) => [m.id, m]));
+  const now = Date.now();
+  let changed = false;
+  for (const bet of state.bets) {
+    if (bet.status !== "pending") continue;
+    const legs = bet.legs ? bet.legs.map((l) => ({ id: l.matchId, market: l.market })) : [{ id: bet.matchId, market: bet.market }];
+    const probs = legs.map((l) => {
+      const m = byId.get(l.id);
+      return m && m.market && new Date(m.kickoff).getTime() > now ? m.prob[l.market] : null;
+    });
+    if (probs.some((p) => p == null)) continue;
+    const closeProb = probs.reduce((s, p) => s * p, 1);
+    if (bet.closeProb !== closeProb) { bet.closeProb = closeProb; changed = true; }
+  }
+  if (changed) store.set("bets", state.bets);
+}
+
+const clvOf = (b) => (b.closeProb && !b.freebet ? b.odds * b.closeProb - 1 : null);
 
 function settleCombo(bet) {
   let allKnown = true;
@@ -701,6 +726,120 @@ function comboCard(c, title, id) {
   </div>`;
 }
 
+/* ------------------------------------------------------------------ guaranteed-profit tools */
+const OUTCOME_GROUPS = [["home", "draw", "away"], ["over25", "under25"]];
+const FDJ = "ParionsSport";
+
+/* Prices the user can actually take: the French books ticked in Settings (+ `extra`, e.g. the
+   freebet's bookmaker) and the FDJ odds the user typed. */
+function allPrices(m, extra = null) {
+  const books = Object.fromEntries(
+    Object.entries(m.french_odds?.books || {}).filter(([b]) => state.settings.books.includes(b) || b === extra),
+  );
+  const fdj = {};
+  for (const k of ["home", "draw", "away", "over25", "under25"]) {
+    const o = parseOdds(store.get(fdjKey(m.id, k), ""));
+    if (o) fdj[k] = o;
+  }
+  if (Object.keys(fdj).length) books[FDJ] = fdj;
+  return books;
+}
+
+const bestPrice = (books, key, exclude) => {
+  let best = null;
+  for (const [b, row] of Object.entries(books)) {
+    if (b === exclude || !(row[key] > 1)) continue;
+    if (!best || row[key] > best.odds) best = { odds: row[key], book: b };
+  }
+  return best;
+};
+
+/* Surebets: best prices covering all outcomes for less than 100 % -> profit whatever happens. */
+function surebets() {
+  const found = [];
+  let closest = null;
+  for (const m of state.data.matches) {
+    if (new Date(m.kickoff) <= new Date()) continue;
+    const books = allPrices(m);
+    if (Object.keys(books).length < 2) continue;
+    for (const group of OUTCOME_GROUPS) {
+      const picks = group.map((k) => ({ key: k, ...(bestPrice(books, k) || {}) }));
+      if (picks.some((p) => !p.odds)) continue;
+      const sum = picks.reduce((s, p) => s + 1 / p.odds, 0);
+      const item = { m, picks, sum };
+      if (sum < 1) found.push(item);
+      if (!closest || sum < closest.sum) closest = item;
+    }
+  }
+  return { found: found.sort((a, b) => a.sum - b.sum), closest };
+}
+
+/* Freebet (stake not returned) on outcome X at the freebet's bookmaker, other outcomes covered
+   elsewhere so that the profit is identical whatever the result:
+   cover stake s_j = F (oX-1) / o_j, guaranteed profit = F (oX-1) (1 - sum 1/o_j). */
+function freebetPlans(freeBook, amount) {
+  const plans = [];
+  for (const m of state.data.matches) {
+    if (new Date(m.kickoff) <= new Date()) continue;
+    const books = allPrices(m, freeBook);
+    const own = books[freeBook];
+    if (!own) continue;
+    for (const group of OUTCOME_GROUPS) {
+      for (const X of group) {
+        const oX = own[X];
+        if (!(oX > 1)) continue;
+        const covers = group.filter((k) => k !== X).map((k) => ({ key: k, ...(bestPrice(books, k, freeBook) || {}) }));
+        if (covers.some((c) => !c.odds)) continue;
+        const rate = (oX - 1) * (1 - covers.reduce((s, c) => s + 1 / c.odds, 0));
+        if (rate <= 0) continue;
+        plans.push({
+          m, X, oX, rate,
+          covers: covers.map((c) => ({ ...c, stake: Math.round((amount * (oX - 1) / c.odds) * 100) / 100 })),
+          profit: Math.round(amount * rate * 100) / 100,
+        });
+      }
+    }
+  }
+  return plans.sort((a, b) => b.rate - a.rate).slice(0, 5);
+}
+
+function guaranteedBlock() {
+  const fbBook = store.get("fbBook", "Winamax");
+  const fbAmount = Number(store.get("fbAmount", 10)) || 10;
+  const plans = freebetPlans(fbBook, fbAmount);
+  state.fbPlans = plans;
+  const { found, closest } = surebets();
+  const lbl = (k) => MARKETS.find((x) => x.key === k).short;
+  const bookOptions = [...FR_BOOKS, FDJ].map((b) => `<option ${b === fbBook ? "selected" : ""}>${b}</option>`).join("");
+
+  const planHtml = plans.length ? plans.map((p, i) => `<div class="card" style="padding:10px 12px">
+      <div class="match-head"><span>${esc(leagueLabel(p.m.league))} · ${fmtShort.format(new Date(p.m.kickoff))}</span><span class="pill">+${eur(p.profit)} garantis</span></div>
+      <div style="font-weight:650;margin:3px 0">${esc(p.m.home)} – ${esc(p.m.away)}</div>
+      <div class="leg"><span>Freebet ${eur(fbAmount)} sur <b>${esc(lbl(p.X))}</b></span><span class="num">${esc(fbBook)} ${odd(p.oX)}</span></div>
+      ${p.covers.map((c) => `<div class="leg"><span>Couvrir <b>${esc(lbl(c.key))}</b> : miser ${eur(c.stake)}</span><span class="num">${esc(c.book)} ${odd(c.odds)}</span></div>`).join("")}
+      <div class="row" style="justify-content:space-between;margin-top:6px"><span class="muted small">Conversion ${pct(p.rate)} · vérifiez les cotes avant de miser</span>
+        <button class="mini" data-fbplay="${i}">J'ai joué</button></div>
+    </div>`).join("")
+    : `<div class="card small muted">${fbBook === FDJ
+        ? "Pour un freebet ParionsSport, tapez d'abord les cotes FDJ dans un ou plusieurs matchs (onglet Matchs) : l'app calculera la couverture chez les autres bookmakers."
+        : "Aucune cote disponible pour ce bookmaker pour l'instant."}</div>`;
+
+  const sureHtml = found.length
+    ? found.map((s) => `<div class="card" style="padding:10px 12px"><b>${esc(s.m.home)} – ${esc(s.m.away)}</b> · gain garanti ${pct(1 / s.sum - 1, 1)}
+        ${s.picks.map((p) => `<div class="leg"><span>${esc(lbl(p.key))} : ${pct((1 / p.odds) / s.sum, 1)} de la mise totale</span><span class="num">${esc(p.book)} ${odd(p.odds)}</span></div>`).join("")}</div>`).join("")
+    : `<div class="card small muted">Aucun surebet en ce moment${closest ? ` (le plus proche : ${esc(closest.m.home)} – ${esc(closest.m.away)}, ${pct(closest.sum, 1)} au lieu de moins de 100 %)` : ""}. C'est normal en France : la loi plafonne le taux de retour aux joueurs, les marges sont trop fortes pour l'arbitrage. Les cotes FDJ que vous tapez sont incluses dans la recherche.</div>`;
+
+  return `<h2>💰 Gains garantis</h2>
+    <div class="notice info small">Les seuls gains <b>sûrs</b> accessibles à un particulier : convertir les freebets (bonus de bienvenue, promos) en argent réel en couvrant les autres issues chez un autre bookmaker, et les rares erreurs de cotes (surebets).</div>
+    <h3>Convertir un freebet</h3>
+    <div class="card"><div class="row">
+      <label class="field" style="flex:1;margin:0"><span>Freebet chez</span><select id="fbBook">${bookOptions}</select></label>
+      <label class="field" style="width:110px;margin:0"><span>Montant (€)</span><input id="fbAmount" inputmode="decimal" value="${fbAmount}"></label>
+    </div><p class="muted small" style="margin:8px 0 0">Le freebet ne rend pas la mise : la meilleure conversion est en général sur une cote de 3 à 5, couverte ailleurs. Il faut un compte chez les bookmakers de couverture.</p></div>
+    ${planHtml}
+    <h3>Surebets</h3>${sureHtml}`;
+}
+
 function viewPicks() {
   const win = store.get("todayWindow", "today");
   const target = store.get("comboTarget", 2);
@@ -715,11 +854,17 @@ function viewPicks() {
   // 1. Bets to place (real prices from your bookmakers only)
   const toPlay = legs.filter((l) => l.real && l.ev >= minEdge).sort((a, b) => b.ev - a.ev);
   state.todayPicks = toPlay;
+  // Portfolio rule (as pros do): simultaneous bets share one exposure budget.
+  const rawStakes = toPlay.map((l) => stakeFor(l.p, l.o));
+  const budget = state.settings.dailyExposure * state.settings.bankroll;
+  const totalRaw = rawStakes.reduce((s, x) => s + x, 0);
+  const scale = totalRaw > budget && totalRaw > 0 ? budget / totalRaw : 1;
   html += `<h2>1. À jouer</h2>`;
+  if (scale < 1) html += `<p class="muted small">Mises réduites de ${pct(1 - scale)} pour ne pas engager plus de ${pct(state.settings.dailyExposure)} de la bankroll en même temps.</p>`;
   if (toPlay.length) {
     html += toPlay.map((l, i) => {
       const mk = MARKETS.find((x) => x.key === l.key);
-      const stake = stakeFor(l.p, l.o);
+      const stake = Math.round(rawStakes[i] * scale * 100) / 100;
       return `<article class="card pick" data-match="${esc(l.m.id)}">
         <div><div class="match-head"><span>${esc(leagueLabel(l.m.league))} · ${fmtShort.format(new Date(l.m.kickoff))}</span></div>
           <div style="font-weight:650;margin:3px 0">${esc(l.m.home)} – ${esc(l.m.away)}</div>
@@ -735,6 +880,8 @@ function viewPicks() {
       ? "Aucun pari rentable chez vos bookmakers sur cette période. <b>Ne pas parier est le bon choix aujourd'hui</b>, sauf cote boostée (voir plus bas)."
       : "Pour que l'app trouve <b>seule</b> les paris à jouer et leur mise, il lui faut les cotes Winamax/Betclic/Unibet (clé gratuite The Odds API, voir README). En attendant, vérifiez la liste ci-dessous sur ParionsSport."}</div>`;
   }
+
+  html += guaranteedBlock();
 
   // 2. To check on ParionsSport
   const toCheck = legs.filter((l) => ["home", "draw", "away", "over25", "under25"].includes(l.key))
@@ -784,6 +931,13 @@ function viewJournal() {
     <div class="kpi"><div class="v num ${roi >= 0 ? "pos" : "neg"}">${signedPct(roi)}</div><div class="l">Rendement (ROI)</div></div>
     <div class="kpi"><div class="v num">${eur(staked)}</div><div class="l">Total misé</div></div>
     <div class="kpi"><div class="v num">${eur(expected)}</div><div class="l">Gain « attendu » d'après l'espérance</div></div>
+    ${(() => {
+      const clvs = bets.map(clvOf).filter((v) => v != null);
+      if (!clvs.length) return "";
+      const avg = clvs.reduce((s, v) => s + v, 0) / clvs.length;
+      return `<div class="kpi" style="grid-column:1/-1"><div class="v num ${avg >= 0 ? "pos" : "neg"}">${signedPct(avg)}</div>
+        <div class="l">CLV moyen sur ${clvs.length} paris : votre cote comparée à la dernière probabilité du marché avant le match. Positif sur la durée = vous battez le marché, même si les résultats tardent.</div></div>`;
+    })()}
   </div>
   <p class="muted small">Sur moins de 200 paris, l'écart entre gain réel et gain attendu est surtout dû au hasard. Jugez la méthode sur la durée.</p>`;
   if (!bets.length) {
@@ -801,7 +955,7 @@ function viewJournal() {
       <div style="font-weight:650;margin:4px 0">${title}</div>
       <div class="row small" style="justify-content:space-between">
         <span>${esc(b.label)} @ <b class="num">${odd(b.odds)}</b>${b.book ? ` (${esc(b.book)})` : ""} · ${b.freebet ? "freebet" : "mise"} ${eur(b.stake)}</span>
-        <span class="num ${pr > 0 ? "pos" : pr < 0 ? "neg" : ""}">${b.status === "pending" ? `EV ${signedPct(b.ev || 0)}` : eur(pr)}</span>
+        <span class="num ${pr > 0 ? "pos" : pr < 0 ? "neg" : ""}">${b.status === "pending" ? `EV ${signedPct(b.ev || 0)}` : eur(pr)}${clvOf(b) != null ? `<br><span class="small ${clvOf(b) >= 0 ? "pos" : "neg"}">CLV ${signedPct(clvOf(b))}</span>` : ""}</span>
       </div>
       <div class="row" style="margin-top:8px">
         ${b.status === "pending" ? `<button class="btn small good" data-act="won">Gagné</button><button class="btn small bad" data-act="lost">Perdu</button><button class="btn small secondary" data-act="void">Annulé</button>` : `<button class="btn small secondary" data-act="pending">Rouvrir</button>`}
@@ -909,6 +1063,8 @@ function viewSettings() {
         <select data-setting="kellyFraction">${[0.1, 0.25, 0.5].map((v) => `<option value="${v}" ${v === s.kellyFraction ? "selected" : ""}>${v === 0.25 ? "1/4 (conseillé)" : v === 0.1 ? "1/10 (très prudent)" : "1/2 (agressif)"}</option>`).join("")}</select></label>
       <label class="field"><span>Mise maximale par pari (% de la bankroll)</span>
         <select data-setting="maxStakePct">${[0.01, 0.02, 0.03, 0.05].map((v) => `<option value="${v}" ${v === s.maxStakePct ? "selected" : ""}>${pct(v)}</option>`).join("")}</select></label>
+      <label class="field"><span>Exposition maximale simultanée (tous les paris conseillés ensemble)</span>
+        <select data-setting="dailyExposure">${[0.05, 0.1, 0.15, 0.2].map((v) => `<option value="${v}" ${v === s.dailyExposure ? "selected" : ""}>${pct(v)} de la bankroll</option>`).join("")}</select></label>
       <label class="field"><span>Limite de perte mensuelle (€, 0 = aucune)</span><input type="number" min="0" step="5" data-setting="monthlyLossLimit" value="${s.monthlyLossLimit}"></label>
       <p class="muted small">Pas de martingale : la mise ne dépend jamais des pertes précédentes.</p>
     </div>
@@ -934,6 +1090,24 @@ document.addEventListener("click", (e) => {
   const card = e.target.closest("[data-match]");
   if (card && !e.target.closest("button")) return openDetail(card.dataset.match);
   if (e.target.id === "sheetBackdrop") return closeDetail();
+  const fbPlay = e.target.closest("[data-fbplay]");
+  if (fbPlay) {
+    const p = state.fbPlans?.[Number(fbPlay.dataset.fbplay)];
+    if (!p) return;
+    const amount = Number(store.get("fbAmount", 10)) || 10;
+    const book = store.get("fbBook", "Winamax");
+    const base = { matchId: p.m.id, league: p.m.league, kickoff: p.m.kickoff, home: p.m.home, away: p.m.away, status: "pending" };
+    const now = Date.now();
+    const lab = (k) => MARKETS.find((x) => x.key === k).label;
+    state.bets.unshift({ ...base, id: `${now}`, market: p.X, label: lab(p.X), book, odds: p.oX, stake: amount, freebet: true,
+      prob: p.m.prob[p.X], ev: p.m.prob[p.X] * (p.oX - 1), createdAt: new Date().toISOString() });
+    p.covers.forEach((c, i) => state.bets.unshift({ ...base, id: `${now + i + 1}`, market: c.key, label: `${lab(c.key)} (couverture)`, book: c.book,
+      odds: c.odds, stake: c.stake, prob: p.m.prob[c.key], ev: p.m.prob[c.key] * c.odds - 1, createdAt: new Date().toISOString() }));
+    store.set("bets", state.bets);
+    fbPlay.textContent = "Ajouté ✓";
+    fbPlay.disabled = true;
+    return;
+  }
   const winChip = e.target.closest("[data-window]");
   if (winChip) { store.set("todayWindow", winChip.dataset.window); return render(); }
   const targetChip = e.target.closest("[data-target]");
@@ -1055,6 +1229,12 @@ document.addEventListener("change", (e) => {
   }
   if (e.target.id === "ratingsLeague") { store.set("ratingsLeague", e.target.value); return render(); }
   if (e.target.id === "comboOdds") { store.set("comboOdds", e.target.value.trim()); return render(); }
+  if (e.target.id === "fbBook") { store.set("fbBook", e.target.value); return render(); }
+  if (e.target.id === "fbAmount") {
+    const v = parseFloat(String(e.target.value).replace(",", "."));
+    if (v > 0) store.set("fbAmount", v);
+    return render();
+  }
   if (e.target.id === "importBets" && e.target.files?.[0]) {
     e.target.files[0].text().then((txt) => {
       try {
