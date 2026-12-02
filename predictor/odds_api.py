@@ -34,6 +34,10 @@ BOOKMAKERS = {
     "pmu_fr": "PMU",
     "netbet_fr": "NetBet",
 }
+# Sharp references (not available to French players, used only to price the French odds).
+# Up to 10 bookmakers count as one region, so adding them costs no extra credit.
+SHARP_BOOKS = {"pinnacle": "Pinnacle", "betfair_ex_eu": "Betfair"}
+ALL_BOOKS = {**BOOKMAKERS, **SHARP_BOOKS}
 SPORT_KEYS = {
     "F1": "soccer_france_ligue_one", "F2": "soccer_france_ligue_two", "E0": "soccer_epl",
     "E1": "soccer_efl_champ", "SP1": "soccer_spain_la_liga", "SP2": "soccer_spain_segunda_division",
@@ -61,7 +65,7 @@ def parse_event(event: dict) -> dict:
     books: dict[str, dict] = {}
     for bm in event.get("bookmakers") or []:
         key = bm.get("key")
-        if key not in BOOKMAKERS:
+        if key not in ALL_BOOKS:
             continue
         row: dict[str, float | str] = {}
         updated = bm.get("last_update")
@@ -137,7 +141,7 @@ def fetch(api_key: str | None = None, now: datetime | None = None, force: bool |
         try:
             response = httpx.get(
                 API_URL.format(sport=SPORT_KEYS[league]),
-                params={"regions": "fr", "bookmakers": ",".join(BOOKMAKERS), "markets": ",".join(MARKETS),
+                params={"bookmakers": ",".join(ALL_BOOKS), "markets": ",".join(MARKETS),
                         "oddsFormat": "decimal", "dateFormat": "iso"},
                 headers={"x-api-key": api_key},
                 timeout=timeout,
@@ -184,9 +188,11 @@ def attach(matches: list[dict], odds: dict, known_teams: dict[str, set[str]]) ->
                     continue
             except (TypeError, ValueError):
                 continue
-            m["french_odds"] = {
-                "fetched_at": odds.get("fetched_at"),
-                "books": {BOOKMAKERS[k]: v for k, v in ev["books"].items()},
-            }
-            enriched += 1
+            french = {BOOKMAKERS[k]: v for k, v in ev["books"].items() if k in BOOKMAKERS}
+            sharp = {SHARP_BOOKS[k]: v for k, v in ev["books"].items() if k in SHARP_BOOKS}
+            if french:
+                m["french_odds"] = {"fetched_at": odds.get("fetched_at"), "books": french}
+                enriched += 1
+            if sharp:
+                m["sharp_odds"] = sharp
     return enriched

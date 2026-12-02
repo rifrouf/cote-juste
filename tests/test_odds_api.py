@@ -26,14 +26,20 @@ EVENT = {
         {"key": "betclic_fr", "title": "Betclic", "markets": [
             {"key": "h2h", "outcomes": [
                 {"name": "Lille OSC", "price": 1.6}, {"name": "AJ Auxerre", "price": 5.9}, {"name": "Draw", "price": 4.0}]}]},
-        {"key": "pinnacle", "title": "Pinnacle", "markets": []},
+        {"key": "pinnacle", "title": "Pinnacle", "markets": [
+            {"key": "h2h", "last_update": "2026-12-01T14:05:00Z", "outcomes": [
+                {"name": "Lille OSC", "price": 1.70}, {"name": "AJ Auxerre", "price": 5.9}, {"name": "Draw", "price": 4.2}]}]},
+        {"key": "betfair_ex_eu", "title": "Betfair", "markets": []},
+        {"key": "bet365", "title": "Bet365", "markets": [
+            {"key": "h2h", "outcomes": [{"name": "Lille OSC", "price": 1.6}]}]},
     ],
 }
 
 
 def test_parse_event_reads_1x2_and_totals_25_only() -> None:
     ev = odds_api.parse_event(EVENT)
-    assert set(ev["books"]) == {"winamax_fr", "betclic_fr"}
+    assert set(ev["books"]) == {"winamax_fr", "betclic_fr", "pinnacle"}  # empty / unknown books skipped
+    assert ev["books"]["pinnacle"]["home"] == 1.70
     wina = ev["books"]["winamax_fr"]
     assert (wina["home"], wina["draw"], wina["away"]) == (1.62, 4.1, 5.6)
     assert (wina["over25"], wina["under25"]) == (1.85, 1.95)
@@ -49,7 +55,9 @@ class FakeApi:
     def __call__(self, url, params, headers, timeout):
         self.calls.append(url)
         assert headers == {"x-api-key": "k"} and params["markets"] == "h2h,totals"
-        assert params["bookmakers"] == "winamax_fr,betclic_fr,unibet_fr,pmu_fr,netbet_fr"
+        # 7 bookmakers <= 10 = one region: Pinnacle and Betfair cost no extra credit.
+        assert params["bookmakers"] == "winamax_fr,betclic_fr,unibet_fr,pmu_fr,netbet_fr,pinnacle,betfair_ex_eu"
+        assert "regions" not in params
         self.remaining -= 2
         body = [EVENT] if "ligue_one" in url else []
         return httpx.Response(self.status, json=body, headers={"x-requests-remaining": str(self.remaining)},
@@ -118,4 +126,24 @@ def test_attach_maps_names_and_checks_kickoff() -> None:
     n = odds_api.attach(matches, odds, {"F1": {"Lille", "Auxerre", "Lens", "Nantes"}})
     assert n == 1
     assert matches[0]["french_odds"]["books"]["Winamax"]["home"] == 1.62
+    assert set(matches[0]["french_odds"]["books"]) == {"Winamax", "Betclic"}  # sharp books kept apart
+    assert matches[0]["sharp_odds"]["Pinnacle"]["away"] == 5.9
     assert "french_odds" not in matches[1] and "french_odds" not in matches[2]
+
+
+def test_sharp_reference_beats_french_median() -> None:
+    from predictor import build
+
+    model = {"home": 0.5, "draw": 0.25, "away": 0.25, "over25": 0.55, "under25": 0.45,
+             "btts_yes": 0.5, "btts_no": 0.5}
+    french = {"Winamax": {"home": 1.62, "draw": 4.1, "away": 5.6}, "Betclic": {"home": 1.6, "draw": 4.0, "away": 5.9}}
+    m = {"market": None, "model": model, "french_odds": {"fetched_at": "x", "books": french},
+         "sharp_odds": {"Pinnacle": {"home": 1.70, "draw": 4.2, "away": 5.9, "updated": "2026-12-02T14:05:00Z"}}}
+    assert build._use_sharp_reference(m, 0.0, 0.0)
+    assert m["reference_source"] == "Pinnacle" and m["reference_at"] == "2026-12-02T14:05:00Z"
+    assert abs(sum(m["prob"][k] for k in ("home", "draw", "away")) - 1) < 1e-3
+    assert m["prob"]["home"] < 1 / 1.62  # Pinnacle's fair price: Winamax's 1.62 is not value here
+    assert not build._use_french_consensus(m, 0.0, 0.0)  # sharp reference kept
+
+    absurd = {"market": None, "model": model, "sharp_odds": {"Pinnacle": {"home": 1.1, "draw": 1.5, "away": 2.0}}}
+    assert not build._use_sharp_reference(absurd, 0.0, 0.0)  # implausible book ignored

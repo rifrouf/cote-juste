@@ -67,9 +67,28 @@ def _h2h(home: str, away: str, played: list[Match], n: int = 5) -> list[dict]:
     ]
 
 
+def _plausible_book(h: float, d: float, a: float) -> bool:
+    overround = 1 / h + 1 / d + 1 / a - 1
+    return -0.03 <= overround <= 0.15
+
+
+def _use_sharp_reference(m: dict, w_1x2: float, w_ou: float) -> bool:
+    """Today's Pinnacle prices (else the Betfair exchange) from The Odds API become the reference:
+    same sharp source as the backtest, but fetched daily instead of twice a week by football-data."""
+    for name in ("Pinnacle", "Betfair"):
+        row = (m.get("sharp_odds") or {}).get(name) or {}
+        h, d, a = row.get("home"), row.get("draw"), row.get("away")
+        if not all(isinstance(x, (int, float)) and x > 1 for x in (h, d, a)) or not _plausible_book(h, d, a):
+            continue
+        over, under = row.get("over25"), row.get("under25")
+        _apply_reference(m, h, d, a, over, under, name, w_1x2, w_ou, row.get("updated") or None)
+        return True
+    return False
+
+
 def _use_french_consensus(m: dict, w_1x2: float, w_ou: float) -> bool:
-    """No football-data odds yet but French bookmakers' odds known: use their margin-free median
-    as the market reference (much more reliable than the model alone, see backtest)."""
+    """No sharp odds but French bookmakers' odds known: use their margin-free median as the
+    market reference (much more reliable than the model alone, see backtest)."""
     if m["market"] or not m.get("french_odds"):
         return False
     books = list(m["french_odds"]["books"].values())
@@ -84,9 +103,18 @@ def _use_french_consensus(m: dict, w_1x2: float, w_ou: float) -> bool:
     h, d, a = median("home"), median("draw"), median("away")
     if not (h and d and a):
         return False
+    _apply_reference(m, h, d, a, median("over25"), median("under25"), "FR", w_1x2, w_ou,
+                     m["french_odds"].get("fetched_at"))
+    return True
+
+
+def _apply_reference(m: dict, h: float, d: float, a: float, over: float | None, under: float | None,
+                     source: str, w_1x2: float, w_ou: float, at: str | None) -> None:
     ph, pd, pa = implied_probabilities(Odds3(h, d, a))
-    over, under = median("over25"), median("under25")
-    p_over = implied_pair(over, under)[0] if over and under else None
+    if over and under:
+        p_over = implied_pair(over, under)[0]
+    else:  # keep the previous totals reference (football-data average) if there was one
+        p_over = (m.get("market") or {}).get("over25")
     mod = m["model"]
     final = {k: blend(mod[k], p, w_1x2) for k, p in (("home", ph), ("draw", pd), ("away", pa))}
     total = sum(final.values())
@@ -100,9 +128,9 @@ def _use_french_consensus(m: dict, w_1x2: float, w_ou: float) -> bool:
     m["prob"] = {k: _r(v) for k, v in final.items()}
     m["market"] = {"home": _r(ph), "draw": _r(pd), "away": _r(pa),
                    "over25": _r(p_over), "under25": _r(1 - p_over) if p_over is not None else None}
-    m["reference_source"] = "FR"
+    m["reference_source"] = source
+    m["reference_at"] = at
     m["divergence"] = _r(max(abs(mod[k] - p) for k, p in (("home", ph), ("draw", pd), ("away", pa))))
-    return True
 
 
 def build(skip_backtest: bool = False, with_news: bool = True, with_schedule: bool = True) -> dict:
@@ -223,6 +251,7 @@ def build(skip_backtest: bool = False, with_news: bool = True, with_schedule: bo
         lg: {m.home for m in history[lg][-400:]} | {m.away for m in history[lg][-400:]} for lg in ratings
     }
     french_count = odds_api.attach(matches_out, french, teams_by_league) if french.get("leagues") else 0
+    sharp_reference = sum(_use_sharp_reference(m, w_1x2, w_ou) for m in matches_out)
     french_reference = sum(_use_french_consensus(m, w_1x2, w_ou) for m in matches_out)
 
     generated_at = datetime.now(timezone.utc).isoformat()
@@ -265,6 +294,7 @@ def build(skip_backtest: bool = False, with_news: bool = True, with_schedule: bo
         "leagues": len(ratings),
         "matches_with_odds": sum(1 for m in matches_out if m["market"]),
         "matches_with_french_odds": french_count,
+        "matches_with_sharp_reference": sharp_reference,
         "matches_with_french_reference": french_reference,
         "odds_api_remaining": french.get("remaining"),
         "odds_api_errors": french.get("errors", []),

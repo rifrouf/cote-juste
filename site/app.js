@@ -347,10 +347,10 @@ function detailHtml(m) {
     : `<p class="muted small">Aucune actualité récente trouvée.</p>`;
 
   const mk = m.market;
-  const published = state.data.reference_odds_published ? new Date(state.data.reference_odds_published) : null;
+  const published = mk ? refInfo(m).at : null;
   const ageH = published ? (Date.now() - published.getTime()) / 36e5 : null;
   const refDate = mk && m.reference_source !== "FR" && published
-    ? `<p class="muted small" style="margin:6px 0 0">Cotes de référence relevées le ${esc(fmtShort.format(published))}.</p>${ageH > 48
+    ? `<p class="muted small" style="margin:6px 0 0">Référence : ${esc(refInfo(m).name)}, cotes relevées le ${esc(fmtShort.format(published))}.</p>${ageH > 48
         ? `<div class="notice warn small">Ces cotes datent de plus de 2 jours : une blessure ou une composition annoncée depuis n'y est pas prise en compte. Vérifiez l'actualité avant de parier.</div>` : ""}`
     : mk && m.reference_source === "FR" ? `<p class="muted small" style="margin:6px 0 0">Référence : médiane des bookmakers français (sans marge), faute de cotes Pinnacle/Betfair pour l'instant.</p>` : "";
   const cmp = mk ? `${refDate}<table>
@@ -850,6 +850,76 @@ function guaranteedBlock() {
     <h3>Surebets</h3>${sureHtml}`;
 }
 
+/* ------------------------------------------------------------------ betting assistant */
+const REF_NAMES = { Pinnacle: "Pinnacle", Betfair: "la bourse Betfair", PS: "Pinnacle", BFE: "la bourse Betfair",
+  Avg: "la moyenne du marché", FR: "le consensus des bookmakers français" };
+const SHARP_SOURCES = new Set(["Pinnacle", "Betfair", "PS", "BFE"]);
+
+function refInfo(m) {
+  const src = m.reference_source;
+  const pub = state.data.reference_odds_published;
+  const at = m.reference_at ? new Date(m.reference_at) : (src && src !== "FR" && pub ? new Date(pub) : null);
+  return { name: REF_NAMES[src] || src || "–", sharp: SHARP_SOURCES.has(src), at };
+}
+
+/* Value bets at the user's bookmakers: real prices only, best probability first
+   (the user wants the bets most likely to win among the profitable ones). */
+function assistantBlock(legs, win) {
+  const minEdge = state.settings.minEdge;
+  const toPlay = legs.filter((l) => l.real && l.ev >= minEdge)
+    .sort((a, b) => b.p - a.p || b.ev - a.ev);
+  state.todayPicks = toPlay;
+  // Portfolio rule (as pros do): simultaneous bets share one exposure budget.
+  const rawStakes = toPlay.map((l) => stakeFor(l.p, l.o));
+  const budget = state.settings.dailyExposure * state.settings.bankroll;
+  const totalRaw = rawStakes.reduce((s, x) => s + x, 0);
+  const scale = totalRaw > budget && totalRaw > 0 ? budget / totalRaw : 1;
+  const stakes = rawStakes.map((s) => Math.round(s * scale * 100) / 100);
+  const fetched = state.data.french_odds?.fetched_at ? new Date(state.data.french_odds.fetched_at) : null;
+  const when = { today: "aujourd'hui", tomorrow: "demain", "3d": "sur 3 jours" }[win];
+
+  let html = `<h2>🎯 Les paris du jour</h2>`;
+  if (!fetched) {
+    return html + `<div class="card small">Il faut les cotes des bookmakers (clé gratuite The Odds API, voir README) pour que l'assistant trouve les paris.</div>`;
+  }
+  if (!toPlay.length) {
+    return html + `<div class="card"><b>Aucun pari rentable ${esc(when)}.</b> Conseil de l'assistant : <b>ne misez pas</b>, c'est de l'argent que vous ne perdez pas.
+      <p class="muted small" style="margin:8px 0 0">Cotes relevées le ${esc(fmtShort.format(fetched))} chez vos bookmakers et comparées au prix de Pinnacle, le bookmaker de référence mondial. Essayez « Demain » ou « 3 jours », et vérifiez les boosts ci-dessous.</p></div>`;
+  }
+  const total = stakes.reduce((s, x) => s + x, 0);
+  const expected = toPlay.reduce((s, l, i) => s + stakes[i] * l.ev, 0);
+  const top = toPlay[0];
+  const topMk = MARKETS.find((x) => x.key === top.key);
+  html += `<div class="notice info">
+      <b>${toPlay.length} pari${toPlay.length > 1 ? "s" : ""} rentable${toPlay.length > 1 ? "s" : ""} ${esc(when)}.</b>
+      Le plus sûr : <b>${esc(topMk.label)}</b> sur ${esc(top.m.home)} – ${esc(top.m.away)}, chez <b>${esc(top.src)}</b> à ${odd(top.o)} (${pct(top.p)} de chances).
+      <div class="small" style="margin-top:6px">Mise totale conseillée ${eur(total)} · gain moyen attendu +${eur(expected)}${scale < 1 ? ` · mises réduites pour ne pas engager plus de ${pct(state.settings.dailyExposure)} de la bankroll` : ""}.</div>
+    </div>`;
+  html += toPlay.map((l, i) => {
+    const mk = MARKETS.find((x) => x.key === l.key);
+    const ref = refInfo(l.m);
+    const k = new Date(l.m.kickoff);
+    return `<article class="card" data-match="${esc(l.m.id)}">
+      <div class="match-head"><span>${esc(leagueLabel(l.m.league))} · ${esc(fmtShort.format(k))}</span>${i === 0 ? `<span class="pill">le plus sûr</span>` : ""}</div>
+      <div style="font-weight:650;margin:3px 0">${esc(l.m.home)} – ${esc(l.m.away)}</div>
+      <div class="row" style="justify-content:space-between;align-items:flex-end">
+        <div><div style="font-size:16px;font-weight:700">${esc(mk.label)}</div>
+          <div class="small">chez <b>${esc(l.src)}</b> · cote <b class="num">${odd(l.o)}</b> <span class="muted">(minimum ${odd(minOdds(l.p))})</span></div></div>
+        <div style="text-align:right"><div class="num" style="font-size:18px;font-weight:750">${pct(l.p)}</div><div class="muted small">de chances</div></div>
+      </div>
+      <div class="row" style="justify-content:space-between;margin-top:6px">
+        <span class="num"><b>Mise ${eur(stakes[i])}</b> → gain ${eur(stakes[i] * (l.o - 1))}</span>
+        <span class="num pos small">espérance ${signedPct(l.ev)}</span>
+      </div>
+      <p class="muted small" style="margin:6px 0 0">Pourquoi : ${esc(ref.name)} estime cette issue à ${pct(l.p)}, soit une cote juste de ${odd(1 / l.p)}. ${esc(l.src)} paie ${odd(l.o)}, au-dessus du juste prix.${ref.sharp ? "" : " Référence moins fiable que Pinnacle : prudence."}</p>
+      <div class="row" style="justify-content:space-between;margin-top:6px"><span class="muted small">À jouer avant ${esc(fmtTime.format(k))}, si la cote est toujours ≥ ${odd(minOdds(l.p))}</span>
+        <button class="mini" data-single="${i}" data-stake="${stakes[i]}">J'ai joué</button></div>
+    </article>`;
+  }).join("");
+  html += `<p class="muted small">Cotes relevées le ${esc(fmtShort.format(fetched))} (une fois par jour) : elles bougent, vérifiez-les sur le site du bookmaker. « Rentable » = en moyenne sur beaucoup de paris ; un pari isolé peut perdre. Il faut un compte chez le bookmaker indiqué (Réglages → Mes bookmakers).</p>`;
+  return html;
+}
+
 /* ------------------------------------------------------------------ boosted-odds checker */
 function boostMatches() {
   const now = new Date();
@@ -893,7 +963,7 @@ function boostBlock() {
         <label class="field" style="width:100px;margin:0"><span>Cote boostée</span><input id="boostOdds" inputmode="decimal" placeholder="cote" value="${esc(store.get("boostOdds", ""))}"></label>
       </div>
       <div id="boostResult">${boostResultHtml()}</div>
-      <p class="muted small" style="margin:8px 0 0">Boost sur plusieurs matchs : ajoutez chaque sélection au combiné perso (section 4) et tapez la cote boostée totale.</p>
+      <p class="muted small" style="margin:8px 0 0">Boost sur plusieurs matchs : ajoutez chaque sélection au combiné perso (« Mon combiné perso », plus bas) et tapez la cote boostée totale.</p>
     </div>`;
 }
 
@@ -908,35 +978,7 @@ function viewPicks() {
   let html = limitBanner() + `<div class="chips">${chipsWin}</div>
     <p class="muted small" style="margin:0 0 6px">${nAll} matchs · ${nMarket} avec cotes de référence (seuls ceux-là servent aux conseils).</p>`;
 
-  // 1. Bets to place (real prices from your bookmakers only)
-  const toPlay = legs.filter((l) => l.real && l.ev >= minEdge).sort((a, b) => b.ev - a.ev);
-  state.todayPicks = toPlay;
-  // Portfolio rule (as pros do): simultaneous bets share one exposure budget.
-  const rawStakes = toPlay.map((l) => stakeFor(l.p, l.o));
-  const budget = state.settings.dailyExposure * state.settings.bankroll;
-  const totalRaw = rawStakes.reduce((s, x) => s + x, 0);
-  const scale = totalRaw > budget && totalRaw > 0 ? budget / totalRaw : 1;
-  html += `<h2>1. À jouer</h2>`;
-  if (scale < 1) html += `<p class="muted small">Mises réduites de ${pct(1 - scale)} pour ne pas engager plus de ${pct(state.settings.dailyExposure)} de la bankroll en même temps.</p>`;
-  if (toPlay.length) {
-    html += toPlay.map((l, i) => {
-      const mk = MARKETS.find((x) => x.key === l.key);
-      const stake = Math.round(rawStakes[i] * scale * 100) / 100;
-      return `<article class="card pick" data-match="${esc(l.m.id)}">
-        <div><div class="match-head"><span>${esc(leagueLabel(l.m.league))} · ${fmtShort.format(new Date(l.m.kickoff))}</span></div>
-          <div style="font-weight:650;margin:3px 0">${esc(l.m.home)} – ${esc(l.m.away)}</div>
-          <div class="small">${esc(mk.label)} · ${pct(l.p)} de chances</div></div>
-        <div class="side"><div class="pill">${esc(l.src)} ${odd(l.o)}</div>
-          <div class="num" style="font-weight:750;margin-top:4px">mise ${eur(stake)}</div>
-          <div class="muted small">espérance ${signedPct(l.ev)}</div>
-          <button class="mini" data-single="${i}" data-stake="${stake}">J'ai joué</button></div>
-      </article>`;
-    }).join("");
-  } else {
-    html += `<div class="card small">${state.data.french_odds?.fetched_at
-      ? "Aucun pari rentable chez vos bookmakers sur cette période. <b>Ne pas parier est le bon choix aujourd'hui</b>, sauf cote boostée (vérificateur juste en dessous)."
-      : "Pour que l'app trouve <b>seule</b> les paris à jouer et leur mise, il lui faut les cotes Winamax/Betclic/Unibet (clé gratuite The Odds API, voir README). En attendant, vérifiez la liste ci-dessous sur ParionsSport."}</div>`;
-  }
+  html += assistantBlock(legs, win);
 
   html += boostBlock();
   html += guaranteedBlock();
@@ -944,7 +986,7 @@ function viewPicks() {
   // 2. To check on ParionsSport
   const toCheck = legs.filter((l) => ["home", "draw", "away", "over25", "under25"].includes(l.key))
     .sort((a, b) => b.ev - a.ev).slice(0, 6);
-  html += `<h2>2. À vérifier sur ParionsSport</h2>`;
+  html += `<h2>Si vous jouez sur ParionsSport</h2>`;
   html += toCheck.length
     ? `<div class="card" style="padding:6px 12px">${toCheck.map((l) => `<div class="leg" data-match="${esc(l.m.id)}" style="cursor:pointer"><span>${esc(l.m.home)} – ${esc(l.m.away)}<br><span class="muted small">${esc(MARKETS.find((x) => x.key === l.key).label)} · ${pct(l.p)}</span></span>
         <span style="text-align:right"><span class="muted small">jouer si FDJ ≥</span><br><b class="num" style="font-size:17px">${odd(minOdds(l.p))}</b></span></div>`).join("")}
@@ -953,7 +995,7 @@ function viewPicks() {
 
   // 3. Combo of the day
   const chipsTarget = COMBO_TARGETS.map((t) => `<button class="chip ${t === target ? "active" : ""}" data-target="${t}">cote ≥ ${odd(t)}</button>`).join("");
-  html += `<h2>3. Le ticket le plus sûr</h2><div class="chips">${chipsTarget}</div>`;
+  html += `<h2>Le ticket le plus sûr</h2><div class="chips">${chipsTarget}</div>`;
   const best = bestCombo(legs, target, 1);
   const bestMulti = bestCombo(legs, target, 2);
   state.todayCombos = { best, bestMulti };
@@ -968,7 +1010,7 @@ function viewPicks() {
   }
   html += `<p class="muted small">« Le plus sûr » = la plus forte probabilité de passer pour la cote visée. Une cote plus haute rapporte plus mais passe moins souvent : à espérance égale, on ne peut pas avoir les deux.</p>`;
 
-  html += `<h2>4. Mon combiné perso</h2>${comboBlock()}
+  html += `<h2>Mon combiné perso</h2>${comboBlock()}
     <h2>Freebets et cotes boostées</h2>
     <div class="card small">
       <p><b>Cote boostée</b> : utilisez « Vérifier une cote boostée » plus haut, ou ouvrez le match et choisissez « Cote boostée ». Les boosts dépassent souvent la cote juste : c'est la source de valeur la plus fréquente à la FDJ.</p>
