@@ -72,7 +72,7 @@ Vos réglages, cotes tapées et paris restent **sur votre téléphone** (stockag
    - **Android (Chrome)** : menu ⋮ → « Installer l'application » ;
    - **iPhone (Safari)** : Partager → « Sur l'écran d'accueil ».
 
-Ensuite tout est automatique : GitHub recalcule les prédictions chaque jour à 6 h et 16 h (heure de Paris), même si votre PC est éteint. Un « commit » vide est fait le 1ᵉʳ du mois pour que GitHub ne mette pas en pause les tâches planifiées.
+Ensuite tout est automatique : GitHub recalcule les prédictions chaque jour vers 6 h, 15 h et 19 h (heure de Paris ; GitHub peut décaler ces horaires), même si votre PC est éteint. Un « commit » vide est fait le 1ᵉʳ du mois pour que GitHub ne mette pas en pause les tâches planifiées.
 
 À savoir : sur un compte gratuit, la page est publique. Elle ne contient que des prédictions ; vos paris restent sur votre téléphone.
 
@@ -84,7 +84,7 @@ Les cotes de ces opérateurs agréés ANJ viennent de [The Odds API](https://the
 2. Sur GitHub : **Settings → Secrets and variables → Actions → New repository secret**. Nom : `ODDS_API_KEY`, valeur : la clé.
 3. Onglet **Actions** → « Mise à jour des prédictions » → **Run workflow**.
 
-Budget : 8 championnats × 2 marchés (1N2, ±2,5 buts) une fois par jour (relevé de l'après-midi), soit environ 480 crédits par mois. Chaque *Run workflow* manuel force un nouveau relevé et coûte 16 crédits. Le relevé s'arrête de lui-même avant d'épuiser le quota. Pour changer les championnats, ajoutez dans le workflow la variable `ODDS_API_LEAGUES` (ex. `F1,E0,SP1,I1,D1`) : moins de ligues, c'est aussi moins de crédits. Dans l'app, cochez dans **Réglages → Mes bookmakers** ceux où vous avez un compte.
+Budget : 8 championnats × 2 marchés (1N2, ±2,5 buts), au plus une fois par jour, soit 496 crédits maximum par mois. Le relevé se fait de préférence l'après-midi ; si GitHub saute ou retarde ce run (fréquent), le run suivant le rattrape dès que les cotes ont plus de 30 h. Chaque *Run workflow* manuel force un nouveau relevé et coûte 16 crédits. Le relevé s'arrête de lui-même avant d'épuiser le quota. Pour changer les championnats, ajoutez dans le workflow la variable `ODDS_API_LEAGUES` (ex. `F1,E0,SP1,I1,D1`) : moins de ligues, c'est aussi moins de crédits. Dans l'app, cochez dans **Réglages → Mes bookmakers** ceux où vous avez un compte.
 
 ## Utilisation sur le PC
 

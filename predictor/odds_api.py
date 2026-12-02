@@ -45,8 +45,8 @@ SPORT_KEYS = {
 DEFAULT_LEAGUES = ("F1", "F2", "E0", "SP1", "I1", "D1", "P1", "N1")
 MARKETS = ("h2h", "totals")
 CACHE_FILE = CACHE_DIR / "odds_api.json"
-MIN_HOURS_BETWEEN_FETCHES = 20.0
-FETCH_FROM_UTC_HOUR = 14          # fetch in the afternoon run: odds closer to kick-off
+FETCH_FROM_UTC_HOUR = 14          # prefer the afternoon run: odds closer to kick-off
+MAX_AGE_HOURS = 30.0              # ...but if the afternoon run was skipped, the next run fetches anyway
 
 
 def configured_leagues() -> list[str]:
@@ -105,8 +105,13 @@ def _load_cache(path: Path) -> dict:
 def _should_fetch(cache: dict, now: datetime, force: bool) -> bool:
     if force or not cache.get("fetched_at"):
         return True
-    age_h = (now - datetime.fromisoformat(cache["fetched_at"])).total_seconds() / 3600
-    return age_h >= MIN_HOURS_BETWEEN_FETCHES and now.hour >= FETCH_FROM_UTC_HOUR
+    last = datetime.fromisoformat(cache["fetched_at"])
+    if last.date() == now.date():
+        return False  # at most one fetch per UTC day: 31 x 16 = 496 credits, under the 500/month plan
+    # GitHub often delays or skips scheduled runs: any run of a new day may fetch, the afternoon
+    # one by preference, an earlier one only when the odds are getting old.
+    age_h = (now - last).total_seconds() / 3600
+    return now.hour >= FETCH_FROM_UTC_HOUR or age_h >= MAX_AGE_HOURS
 
 
 def fetch(api_key: str | None = None, now: datetime | None = None, force: bool | None = None,

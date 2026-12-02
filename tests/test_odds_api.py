@@ -76,6 +76,24 @@ def test_fetch_respects_quota_and_daily_cache(tmp_path, monkeypatch) -> None:
     assert len(api.calls) == 2
 
 
+def test_fetch_survives_delayed_or_skipped_runs(tmp_path, monkeypatch) -> None:
+    cache = tmp_path / "odds.json"
+    monkeypatch.setattr(httpx, "get", api := FakeApi(remaining=400))
+    monkeypatch.setenv("ODDS_API_LEAGUES", "F1")
+    at = lambda d, h, mi=0: datetime(2026, 12, d, h, mi, tzinfo=timezone.utc)  # noqa: E731
+    cache.write_text(json.dumps({"fetched_at": at(1, 6, 45).isoformat(), "leagues": {"F1": []}}), encoding="utf-8")
+
+    odds_api.fetch(api_key="k", now=at(1, 23, 28), force=False, cache_path=cache)  # same day: never twice
+    assert len(api.calls) == 0
+    odds_api.fetch(api_key="k", now=at(2, 7, 42), force=False, cache_path=cache)   # new day, morning, 25 h old
+    assert len(api.calls) == 0
+    odds_api.fetch(api_key="k", now=at(2, 14, 30), force=False, cache_path=cache)  # afternoon: refreshed
+    assert len(api.calls) == 1
+    # Afternoon runs of day 3 skipped by GitHub: the next morning run catches up (> 30 h).
+    odds_api.fetch(api_key="k", now=at(4, 5, 20), force=False, cache_path=cache)
+    assert len(api.calls) == 2
+
+
 def test_fetch_without_key_does_nothing(tmp_path, monkeypatch) -> None:
     monkeypatch.setattr(httpx, "get", lambda *a, **k: (_ for _ in ()).throw(AssertionError("no call")))
     assert odds_api.fetch(api_key="", cache_path=tmp_path / "none.json") == {}
