@@ -1,10 +1,12 @@
 """Odds from French-licensed bookmakers via The Odds API (free plan: 500 credits / month).
 
-Bookmakers: Winamax, Betclic, Unibet, PMU, NetBet (France). ParionsSport/FDJ is not
-available from any API, so its odds are still typed in the app.
+Bookmakers: Winamax, Betclic, Unibet, PMU, NetBet (France), plus Pinnacle and the Betfair
+exchange as sharp references (up to 10 bookmakers count as one region: no extra credit).
 
-Budget: cost = markets x regions per request (5 bookmakers count as one region).
-Default: 8 leagues x 2 markets (1X2, over/under) once a day = 16 credits/day ~ 480/month.
+Budget: cost = 2 markets (1X2, over/under) per league priced. The free /events endpoint tells
+which leagues play in the next LOOKAHEAD_HOURS; only those are priced, each at most every
+REFRESH_HOURS, within a daily allowance computed from the credits left in the month. Code
+pushes never spend credits; a manual "Run workflow" prices every league.
 The key comes from the ODDS_API_KEY environment variable (a GitHub secret); without it
 the module does nothing.
 """
@@ -49,8 +51,10 @@ SPORT_KEYS = {
 DEFAULT_LEAGUES = ("F1", "F2", "E0", "SP1", "I1", "D1", "P1", "N1")
 MARKETS = ("h2h", "totals")
 CACHE_FILE = CACHE_DIR / "odds_api.json"
-FETCH_FROM_UTC_HOUR = 14          # prefer the afternoon run: odds closer to kick-off
-MAX_AGE_HOURS = 30.0              # ...but if the afternoon run was skipped, the next run fetches anyway
+EVENTS_URL = "https://api.the-odds-api.com/v4/sports/{sport}/events"   # free: no quota cost
+LOOKAHEAD_HOURS = 30.0    # price only leagues with a kick-off in the next 30 h (odds close to kick-off)
+REFRESH_HOURS = 6.0       # re-price a league at most every 6 h
+CREDIT_RESERVE = 10       # never spend the last credits of the month
 
 
 def configured_leagues() -> list[str]:
@@ -106,36 +110,92 @@ def _load_cache(path: Path) -> dict:
         return {}
 
 
-def _should_fetch(cache: dict, now: datetime, force: bool) -> bool:
-    if force or not cache.get("fetched_at"):
-        return True
-    last = datetime.fromisoformat(cache["fetched_at"])
-    if last.date() == now.date():
-        return False  # at most one fetch per UTC day: 31 x 16 = 496 credits, under the 500/month plan
-    # GitHub often delays or skips scheduled runs: any run of a new day may fetch, the afternoon
-    # one by preference, an earlier one only when the odds are getting old.
-    age_h = (now - last).total_seconds() / 3600
-    return now.hour >= FETCH_FROM_UTC_HOUR or age_h >= MAX_AGE_HOURS
+def _days_left_in_month(now: datetime) -> int:
+    first_next = (now.replace(day=28) + timedelta(days=4)).replace(day=1)
+    return max(1, (first_next.date() - now.date()).days)  # today included
+
+
+def _allowance(cache: dict, now: datetime) -> int:
+    """Credits this run may spend: an even share per remaining day of the month (self-balancing:
+    quiet weekdays leave more for weekends)."""
+    remaining = cache.get("remaining")
+    if remaining is None:
+        return len(MARKETS) * len(DEFAULT_LEAGUES)
+    try:
+        rem = int(float(remaining))
+    except (TypeError, ValueError):
+        return 0
+    spent = cache.get("spent") or {}
+    spent_today = int(spent.get("credits", 0)) if spent.get("date") == now.date().isoformat() else 0
+    daily = (rem + spent_today - CREDIT_RESERVE) // _days_left_in_month(now)
+    return max(0, min(daily - spent_today, rem - CREDIT_RESERVE))
+
+
+def _league_due(cache: dict, league: str, now: datetime) -> bool:
+    last = (cache.get("league_fetched_at") or {}).get(league)
+    return not last or (now - datetime.fromisoformat(last)).total_seconds() / 3600 >= REFRESH_HOURS
+
+
+def _playing_soon(api_key: str, leagues: list[str], now: datetime, timeout: float) -> list[str]:
+    """Leagues with a kick-off in the next LOOKAHEAD_HOURS, soonest first (free endpoint)."""
+    found = []
+    for league in leagues:
+        try:
+            response = httpx.get(EVENTS_URL.format(sport=SPORT_KEYS[league]), params={"dateFormat": "iso"},
+                                 headers={"x-api-key": api_key}, timeout=timeout)
+            response.raise_for_status()
+            kicks = []
+            for event in response.json():
+                try:
+                    k = datetime.fromisoformat(str(event.get("commence_time")).replace("Z", "+00:00"))
+                except ValueError:
+                    continue
+                if now < k <= now + timedelta(hours=LOOKAHEAD_HOURS):
+                    kicks.append(k)
+            if kicks:
+                found.append((min(kicks), league))
+        except (httpx.HTTPError, ValueError) as exc:
+            logger.warning("Odds API events %s: %s", league, type(exc).__name__)
+    return [league for _, league in sorted(found)]
 
 
 def fetch(api_key: str | None = None, now: datetime | None = None, force: bool | None = None,
-          cache_path: Path = CACHE_FILE, timeout: float = 20.0) -> dict:
-    """Return cached or freshly fetched odds: {fetched_at, remaining, leagues: {code: [event...]}}."""
+          cache_path: Path = CACHE_FILE, timeout: float = 20.0, event: str | None = None) -> dict:
+    """Return cached odds, refreshed for the leagues that play soon:
+    {fetched_at, remaining, leagues: {code: [event...]}, league_fetched_at: {code: iso}}."""
     api_key = api_key if api_key is not None else os.getenv("ODDS_API_KEY", "").strip()
     now = now or datetime.now(timezone.utc)
     force = force if force is not None else os.getenv("ODDS_API_FORCE", "") == "1"
+    event = event if event is not None else os.getenv("GITHUB_EVENT_NAME", "")
     cache = _load_cache(cache_path)
+    if cache.get("leagues") and not cache.get("league_fetched_at") and cache.get("fetched_at"):
+        cache["league_fetched_at"] = {lg: cache["fetched_at"] for lg in cache["leagues"]}  # old cache format
     if not api_key:
         return cache
-    if not _should_fetch(cache, now, force):
-        logger.info("Odds API: using cache from %s", cache.get("fetched_at"))
+    if event == "push" and cache.get("leagues") and not force:
+        logger.info("Odds API: code push, using cache from %s", cache.get("fetched_at"))
         return cache
 
-    result = {"fetched_at": now.isoformat(), "remaining": cache.get("remaining"), "leagues": {}, "errors": []}
-    cost = len(MARKETS)
-    for league in configured_leagues():
-        remaining = result["remaining"]
-        if remaining is not None and int(float(remaining)) < cost:
+    leagues = configured_leagues()
+    if force:
+        targets, budget = leagues, None
+    else:
+        due = [lg for lg in leagues if _league_due(cache, lg, now)]
+        targets = _playing_soon(api_key, due, now, timeout) if due else []
+        budget = _allowance(cache, now)
+    if not targets:
+        logger.info("Odds API: nothing to price now, using cache from %s", cache.get("fetched_at"))
+        return cache
+
+    result = {**cache, "leagues": dict(cache.get("leagues") or {}),
+              "league_fetched_at": dict(cache.get("league_fetched_at") or {}), "errors": []}
+    cost, spent = len(MARKETS), 0
+    for league in targets:
+        if budget is not None and spent + cost > budget:
+            result["errors"].append("budget du jour atteint : championnats suivants au prochain relevé")
+            break
+        remaining = result.get("remaining")
+        if remaining is not None and int(float(remaining)) - cost < (0 if force else CREDIT_RESERVE):
             result["errors"].append("quota épuisé : récupération arrêtée")
             break
         try:
@@ -146,7 +206,7 @@ def fetch(api_key: str | None = None, now: datetime | None = None, force: bool |
                 headers={"x-api-key": api_key},
                 timeout=timeout,
             )
-            result["remaining"] = response.headers.get("x-requests-remaining", result["remaining"])
+            result["remaining"] = response.headers.get("x-requests-remaining", result.get("remaining"))
             if response.status_code in (401, 403):
                 result["errors"].append("clé API refusée")
                 break
@@ -154,12 +214,17 @@ def fetch(api_key: str | None = None, now: datetime | None = None, force: bool |
                 result["errors"].append("quota ou limite de débit atteint")
                 break
             response.raise_for_status()
+            spent += cost
             result["leagues"][league] = [parse_event(e) for e in response.json()]
+            result["league_fetched_at"][league] = now.isoformat()
         except (httpx.HTTPError, ValueError) as exc:
             result["errors"].append(f"{league}: {type(exc).__name__}")
-    if not result["leagues"] and cache.get("leagues"):
-        cache["errors"] = result["errors"]  # keep yesterday's odds rather than nothing
-        return cache
+    if spent:
+        result["fetched_at"] = now.isoformat()
+        day = now.date().isoformat()
+        before = cache.get("spent") or {}
+        already = int(before.get("credits", 0)) if before.get("date") == day else 0
+        result["spent"] = {"date": day, "credits": spent + already}
     cache_path.parent.mkdir(parents=True, exist_ok=True)
     cache_path.write_text(json.dumps(result, ensure_ascii=False), encoding="utf-8")
     return result
@@ -170,6 +235,7 @@ def attach(matches: list[dict], odds: dict, known_teams: dict[str, set[str]]) ->
     enriched = 0
     for league, events in (odds.get("leagues") or {}).items():
         matcher = TeamMatcher(known_teams.get(league, set()))
+        fetched_at = (odds.get("league_fetched_at") or {}).get(league) or odds.get("fetched_at")
         index = {}
         for ev in events:
             home, away = matcher.match(ev["home_team"]), matcher.match(ev["away_team"])
@@ -191,8 +257,9 @@ def attach(matches: list[dict], odds: dict, known_teams: dict[str, set[str]]) ->
             french = {BOOKMAKERS[k]: v for k, v in ev["books"].items() if k in BOOKMAKERS}
             sharp = {SHARP_BOOKS[k]: v for k, v in ev["books"].items() if k in SHARP_BOOKS}
             if french:
-                m["french_odds"] = {"fetched_at": odds.get("fetched_at"), "books": french}
+                m["french_odds"] = {"fetched_at": fetched_at, "books": french}
                 enriched += 1
             if sharp:
                 m["sharp_odds"] = sharp
+                m["sharp_fetched_at"] = fetched_at
     return enriched

@@ -90,6 +90,10 @@ const leagueLabel = (code) => {
   return l ? `${l.flag} ${l.name}` : code;
 };
 const minOdds = (p) => (p > 0 ? (1 + state.settings.minEdge) / p : null);
+/* A bet is advised only with a fresh Pinnacle quote taken with the bookmakers' prices, on matches
+   in the next ~36 h (audit 02/12/2026: other references selected bets that lost at the closing line). */
+const adviceOk = (m, key) => !MODEL_ONLY.has(key)
+  && Boolean(m?.advice?.[["over25", "under25"].includes(key) ? "ou" : "1x2"]);
 
 function stakeFor(p, o) {
   const s = state.settings;
@@ -162,11 +166,14 @@ function updateClv() {
   const now = Date.now();
   let changed = false;
   for (const bet of state.bets) {
+    if (bet.clvV !== 2) { delete bet.closeProb; bet.clvV = 2; changed = true; }  // old CLV compared a bet to its own quote
     if (bet.status !== "pending") continue;
     const legs = bet.legs ? bet.legs.map((l) => ({ id: l.matchId, market: l.market })) : [{ id: bet.matchId, market: bet.market }];
+    const placed = new Date(bet.createdAt || 0).getTime();
     const probs = legs.map((l) => {
       const m = byId.get(l.id);
-      return m && m.market && new Date(m.kickoff).getTime() > now ? m.prob[l.market] : null;
+      const later = m && m.reference_source === "Pinnacle" && m.reference_at && new Date(m.reference_at).getTime() > placed;
+      return later && new Date(m.kickoff).getTime() > now ? m.prob[l.market] : null;
     });
     if (probs.some((p) => p == null)) continue;
     const closeProb = probs.reduce((s, p) => s * p, 1);
@@ -287,14 +294,14 @@ function matchCard(m, k) {
   if (m.known_teams && !(m.known_teams[0] && m.known_teams[1])) flags.push(`<span class="badge">équipe peu connue</span>`);
   const cell = (lbl, key) => {
     const fr = bestFr(m, key);
-    const ok = m.market && fr && p[key] * fr.odds - 1 >= state.settings.minEdge;
+    const ok = adviceOk(m, key) && fr && p[key] * fr.odds - 1 >= state.settings.minEdge;
     const frLine = fr ? `<div class="min ${ok ? "pos" : ""}">${ok ? "✅ " : ""}${esc(fr.book)} <b class="num">${odd(fr.odds)}</b></div>` : "";
     const minLine = m.market
       ? `<div class="min">min <b class="num">${odd(minOdds(p[key]))}</b></div>`
       : `<div class="min" title="indicatif : pas encore de cote de référence">~${odd(minOdds(p[key]))}</div>`;
     return `<div class="cell"><div class="lbl">${lbl}</div><div class="p num">${pct(p[key])}</div>${minLine}${frLine}</div>`;
   };
-  const frValue = m.market && FR_MARKETS.some((k) => { const fr = bestFr(m, k); return fr && p[k] * fr.odds - 1 >= state.settings.minEdge; });
+  const frValue = FR_MARKETS.some((k) => { const fr = bestFr(m, k); return adviceOk(m, k) && fr && p[k] * fr.odds - 1 >= state.settings.minEdge; });
   if (frValue) flags.unshift(`<span class="pill">✅ value chez vos bookmakers</span>`);
   return `<article class="card match" data-match="${esc(m.id)}">
     <div class="match-head"><span>${esc(leagueLabel(m.league))}</span><span class="num">${k.getTime() <= Date.now() ? "commencé · " : ""}${fmtTime.format(k)}</span></div>
@@ -407,6 +414,7 @@ function detailHtml(m) {
 }
 
 const NO_MARKET_HELP = "<b>Pas encore de cote de référence pour ce match</b> : l'app n'émet ni ✅ ni mise, car le modèle seul se trompe trop souvent sur la valeur (−18 % sur les tests). Revenez quand les cotes seront publiées.";
+const NO_ADVICE_HELP = "<b>Pas de cote Pinnacle récente pour ce match</b> : chiffres indicatifs, ni ✅ ni mise. Les conseils arrivent dans les 30 h avant le match, quand Pinnacle et les bookmakers sont relevés ensemble.";
 const MODE_HELP = {
   normal: "Tapez la cote proposée par le bookmaker.",
   boost: "Tapez la cote <b>boostée</b>. Les boosts dépassent parfois le juste prix : vérifiez-les.",
@@ -422,7 +430,7 @@ function frOddsBlock(m) {
     const fr = bestFr(m, key);
     if (!fr) return "";
     const ev = p * fr.odds - 1;
-    const ok = Boolean(m.market) && ev >= state.settings.minEdge;
+    const ok = adviceOk(m, key) && ev >= state.settings.minEdge;
     const others = Object.entries(fo.books)
       .filter(([b, r]) => state.settings.books.includes(b) && r[key] && b !== fr.book)
       .map(([b, r]) => `${esc(b)} ${odd(r[key])}`).join(" · ");
@@ -444,7 +452,7 @@ function updateVerdicts(m) {
   const sheet = $("#sheet");
   const mode = state.betMode;
   const help = sheet.querySelector("#modeHelp");
-  if (help) help.innerHTML = m.market ? MODE_HELP[mode] : NO_MARKET_HELP;
+  if (help) help.innerHTML = !m.market ? NO_MARKET_HELP : m.advice?.["1x2"] ? MODE_HELP[mode] : NO_ADVICE_HELP;
   let best = null;
   sheet.querySelectorAll("tr[data-market]").forEach((tr) => {
     const key = tr.dataset.market;
@@ -461,12 +469,12 @@ function updateVerdicts(m) {
       const conv = p * (o - 1);
       out.innerHTML = `${(conv * 100).toFixed(0)} %<br><span class="small">conversion</span>`;
       out.className = "verdict";
-      if (m.market && (!best || conv > best.score)) best = { key, p, o, ev: conv, score: conv, stake: 0 };
+      if (adviceOk(m, key) && (!best || conv > best.score)) best = { key, p, o, ev: conv, score: conv, stake: 0 };
       return;
     }
     const ev = p * o - 1;
-    if (!m.market) {
-      // No market reference: the model alone is not reliable enough to recommend a bet.
+    if (!adviceOk(m, key)) {
+      // No fresh Pinnacle reference: not reliable enough to recommend a bet.
       out.innerHTML = `${signedPct(ev)}<br><span class="small">indicatif</span>`;
       out.className = "verdict";
       return;
@@ -708,7 +716,7 @@ function logTicket(c, odds, stake) {
 
 function comboCard(c, title, id) {
   const ev = c.prob * c.odds - 1;
-  const value = ev >= state.settings.minEdge && c.legs.every((l) => l.real);
+  const value = ev >= state.settings.minEdge && c.legs.every((l) => l.real && adviceOk(l.m, l.key));
   const stake = value ? stakeFor(c.prob, c.odds) : Math.round(Math.min(0.01, state.settings.maxStakePct) * state.settings.bankroll * 100) / 100;
   const gain = stake * (c.odds - 1);
   return `<div class="card" id="${id}">
@@ -854,8 +862,13 @@ function refInfo(m) {
    (the user wants the bets most likely to win among the profitable ones). */
 function assistantBlock(legs, win) {
   const minEdge = state.settings.minEdge;
-  const toPlay = legs.filter((l) => l.real && l.ev >= minEdge)
-    .sort((a, b) => b.p - a.p || b.ev - a.ev);
+  const bestPerMatch = new Map();  // one bet per match: outcomes of a match are correlated
+  for (const l of legs) {
+    if (!l.real || l.ev < minEdge || !adviceOk(l.m, l.key)) continue;
+    const cur = bestPerMatch.get(l.m.id);
+    if (!cur || l.ev > cur.ev) bestPerMatch.set(l.m.id, l);
+  }
+  const toPlay = [...bestPerMatch.values()].sort((a, b) => b.p - a.p || b.ev - a.ev);
   state.todayPicks = toPlay;
   // Portfolio rule (as pros do): simultaneous bets share one exposure budget.
   const rawStakes = toPlay.map((l) => stakeFor(l.p, l.o));
@@ -890,7 +903,7 @@ function assistantBlock(legs, win) {
         <button class="mini" data-single="${i}" data-stake="${stakes[i]}">J'ai joué</button></div>
     </article>`;
   }).join("");
-  html += `<p class="muted small">Vérifiez la cote sur le site avant de miser. Un pari rentable peut perdre : c'est sur la durée qu'il rapporte.</p>`;
+  html += `<p class="muted small">Vérifiez la cote sur le site avant de miser. Ces paris sont au juste prix ou mieux, sans gain garanti : votre CLV (Suivi) dira sur la durée s'ils vous rapportent.</p>`;
   return html;
 }
 
@@ -905,6 +918,7 @@ function boostResultHtml() {
   const key = store.get("boostMarket", "home");
   const p = m?.prob[key];
   if (!m || !p) return `<p class="muted small" style="margin:6px 0 0">Choisissez le match et l'issue du boost.</p>`;
+  if (!adviceOk(m, key)) return `<p class="muted small" style="margin:6px 0 0">Pas de cote Pinnacle récente pour ce match : impossible de juger un boost de façon fiable. Réessayez dans les 30 h avant le match.</p>`;
   const o = parseOdds(store.get("boostOdds", ""));
   const head = `<div class="row" style="justify-content:space-between;margin-top:6px"><span class="small">Probabilité ${pct(p, 1)} · juste ${odd(1 / p)}</span></div>
     <div class="row" style="justify-content:space-between"><span>Boost rentable si cote ≥</span><b class="num" style="font-size:17px">${odd(minOdds(p))}</b></div>`;
@@ -1000,7 +1014,7 @@ function viewJournal() {
       if (!clvs.length) return "";
       const avg = clvs.reduce((s, v) => s + v, 0) / clvs.length;
       return `<div class="kpi" style="grid-column:1/-1"><div class="v num ${avg >= 0 ? "pos" : "neg"}">${signedPct(avg)}</div>
-        <div class="l">CLV moyen sur ${clvs.length} paris : votre cote comparée à la dernière probabilité du marché avant le match. Positif sur la durée = vous battez le marché, même si les résultats tardent.</div></div>`;
+        <div class="l">CLV moyen sur ${clvs.length} paris : votre cote comparée au dernier prix Pinnacle relevé après votre pari, avant le match. Positif sur la durée = vous battez le marché, même si les résultats tardent. C'est le juge le plus rapide : une centaine de paris suffit à se faire une idée.</div></div>`;
     })()}
   </div>
   <p class="muted small">Sur moins de 200 paris, l'écart entre gain réel et gain attendu est surtout dû au hasard. Jugez la méthode sur la durée.</p>`;
@@ -1048,7 +1062,7 @@ function viewMethod() {
     <p>Deux sources sont comparées sur ${bt.records.toLocaleString("fr-FR")} matchs passés (${esc(bt.period.from)} → ${esc(bt.period.to)}), sans jamais utiliser d'information postérieure au match :</p>
     <ul>
       <li><b>Modèle Dixon-Coles</b> : force d'attaque et de défense de chaque équipe, avantage du terrain, matchs récents pondérés davantage, xG utilisés quand ils existent.</li>
-      <li><b>Marché « sharp »</b> : cotes de Pinnacle ou de la bourse Betfair, dont on retire la marge (méthode « power », qui corrige le biais des outsiders).</li>
+      <li><b>Marché « sharp »</b> : cotes dont on retire la marge (méthode « power », la meilleure des trois testées). Historique : Pinnacle jusqu'en 2025-26, puis la bourse Betfair (football-data.co.uk ne publie plus Pinnacle). Pour les conseils du jour : Pinnacle, relevé en même temps que les bookmakers français (The Odds API).</li>
     </ul>
     <div class="card"><table>
       <tr><th>Méthode (${bt.test_period.matches} matchs de test)</th><th>Log loss</th><th>Brier</th></tr>
@@ -1063,13 +1077,7 @@ function viewMethod() {
     <div class="card">${calibrationSvg(bt.calibration)}</div>
 
     <h2>3. Peut-on gagner ?</h2>
-    <p>La seule stratégie défendable : jouer uniquement quand une cote dépasse la cote juste. Test sur la période récente en prenant la <b>meilleure cote</b> disponible parmi une dizaine de bookmakers :</p>
-    <div class="card"><table>
-      <tr><th>Marge exigée</th><th>Paris</th><th>Réussite</th><th>ROI</th></tr>
-      ${(bt.line_shopping_best_odds || []).map((r) => `<tr><td>≥ ${pct(r.threshold)}</td><td class="num">${r.bets}</td><td class="num">${pct(r.hit_rate)}</td><td class="num ${r.roi >= 0 ? "pos" : "neg"}">${r.roi == null ? "–" : signedPct(r.roi)}</td></tr>`).join("")}
-    </table>
-    <p class="muted small">Avec la cote <i>moyenne</i> des bookmakers, de telles opportunités sont rarissimes (${(bt.line_shopping_avg_odds || []).map((r) => r.bets).join(" / ")} paris) et perdantes.</p></div>
-    <div class="notice warn"><b>Conclusion honnête :</b> aucun résultat ne prouve un avantage durable. Utilisez l'app pour <b>éviter les mauvais paris</b> (cote trop basse), choisir les moins mauvais, et contrôler vos mises, pas comme une promesse de gains.</div>
+    ${clvStudyBlock(bt.clv_study)}
 
     <h2>4. Par championnat</h2>
     <div class="card"><table><tr><th>Ligue</th><th>Matchs</th><th>Modèle</th><th>Marché</th></tr>
@@ -1080,6 +1088,20 @@ function viewMethod() {
     <p class="small">Résultats, xG et cotes : <a href="https://www.football-data.co.uk" target="_blank" rel="noopener">football-data.co.uk</a> · Actualités : Google Actualités (titres et liens vers les médias). Données mises à jour automatiquement chaque jour.</p>
     ${responsible()}`;
   return html;
+}
+
+/* Closing-line test of the assistant's rule (predictor/clv_study.py). */
+function clvStudyBlock(cs) {
+  const intro = `<p>La règle de l'assistant : jouer quand la cote d'un bookmaker dépasse le juste prix du marché « sharp ». Le juge le plus fiable n'est pas le bénéfice (trop dépendant de la chance) mais la <b>CLV</b> : la cote prise comparée au juste prix à la <b>clôture</b>, juste avant le match.</p>`;
+  if (!cs?.references) return intro + `<p class="muted small">Étude disponible au prochain calcul du backtest.</p>`;
+  const span = (b) => b.to == null ? `≥ ${signedPct(b.from)}` : `${signedPct(b.from)} à ${signedPct(b.to)}`;
+  const table = (name, r) => `<div class="card"><b>Référence : ${esc(name === "Betfair" ? "bourse Betfair (avant-match)" : "Pinnacle")}</b>
+      <table><tr><th>Avantage affiché</th><th>Paris</th><th>Affiché</th><th>À la clôture</th></tr>
+      ${r.buckets.filter((b) => b.from >= 0).map((b) => `<tr><td>${span(b)}</td><td class="num">${b.bets}</td><td class="num">${signedPct(b.shown)}</td><td class="num ${b.closing >= 0 ? "pos" : "neg"}">${signedPct(b.closing)} <span class="muted small">± ${pct(b.ci95, 1)}</span></td></tr>`).join("")}
+      </table></div>`;
+  return intro + `<p class="small">Test sur ${esc(cs.soft_books)} (substituts des bookmakers français, dont l'historique n'est pas public ; leur marge est deux fois plus faible : c'est le cas le plus favorable).</p>
+    ${Object.entries(cs.references).map(([n, r]) => table(n, r)).join("")}
+    <div class="notice warn"><b>Conclusion honnête :</b> avec Pinnacle, l'avantage affiché disparaît à la clôture (≈ 0 %) : ces paris sont au juste prix, sans avantage prouvé. Avec la bourse Betfair d'avant-match, les « bonnes affaires » perdent nettement à la clôture : l'app ne s'en sert donc plus pour conseiller. Les conseils exigent désormais Pinnacle relevé en même temps que les bookmakers, moins de 36 h avant le match, et un seul pari par match. Votre CLV dans Suivi dira, après une centaine de paris, si cela vous rapporte réellement. Seul gain démontré : la conversion des bonus et freebets (Autres outils).</div>`;
 }
 
 function ratingsBlock() {

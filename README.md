@@ -31,7 +31,17 @@ Vos réglages, cotes tapées et paris restent **sur votre téléphone** (stockag
 
 - Précision (log loss, plus bas = mieux) : hasard 1,099 · modèle 1,009 (1,011 avant réglage) · **marché 0,986**. Le marché sharp est meilleur dans les 16 championnats : le poids optimal du modèle est 0 %, donc l'app suit le marché et utilise le modèle comme second avis.
 - Calibration excellente : quand l'app annonce 30 %, l'issue arrive environ 30 % du temps.
-- Rentabilité : même en prenant la meilleure cote du marché, les résultats oscillent autour de zéro selon la période. Avec la cote moyenne, les occasions sont rarissimes. **Aucun avantage durable n'est prouvé.** La valeur de l'app : éviter les paris à espérance négative (fréquents à la FDJ, dont la marge est élevée), choisir les moins mauvais, discipliner les mises.
+- Rentabilité : même en prenant la meilleure cote du marché, les résultats oscillent autour de zéro selon la période. Avec la cote moyenne, les occasions sont rarissimes. **Aucun avantage durable n'est prouvé.**
+
+### Audit du 02/12/2026 : test à la cote de clôture (CLV)
+
+`predictor/clv_study.py` (recalculé à chaque backtest, affiché dans l'onglet Méthode) teste la règle de l'assistant (« cote d'un bookmaker au-dessus du juste prix ») avec Bet365 et Bwin comme substituts des bookmakers français. Le juge est la CLV : cote prise × probabilité juste à la clôture − 1.
+
+- Référence **Pinnacle** : quel que soit l'avantage affiché (+3 %, +5 %, +13 %), il vaut **≈ 0 % à la clôture**. Les paris sont au juste prix, sans avantage prouvé.
+- Référence **bourse Betfair d'avant-match** (football-data, seule source depuis 2025-26, qui ne publie plus Pinnacle) : les « bonnes affaires » à +5 % et plus **perdent environ 8 % à la clôture**. Elle n'est donc plus utilisée pour conseiller.
+- La méthode *power* reste la meilleure (log loss) face à la méthode proportionnelle et à celle de Shin.
+
+Conséquences dans l'app : un conseil (✅, mise) exige **Pinnacle relevé en même temps** que les bookmakers français, marché par marché (±2,5 buts : Pinnacle ±2,5 obligatoire), **moins de 36 h avant le match**, et **un seul pari par match**. La CLV du Suivi compare chaque pari au **dernier prix Pinnacle relevé après lui** : c'est l'indicateur à suivre (une centaine de paris suffit à se faire une idée). Seul gain démontré : la conversion des bonus et freebets.
 
 ## Ce que font les professionnels, et ce que l'app en reprend
 
@@ -72,7 +82,7 @@ Vos réglages, cotes tapées et paris restent **sur votre téléphone** (stockag
    - **Android (Chrome)** : menu ⋮ → « Installer l'application » ;
    - **iPhone (Safari)** : Partager → « Sur l'écran d'accueil ».
 
-Ensuite tout est automatique : GitHub recalcule les prédictions chaque jour vers 6 h, 15 h et 19 h (heure de Paris ; GitHub peut décaler ces horaires), même si votre PC est éteint. Un « commit » vide est fait le 1ᵉʳ du mois pour que GitHub ne mette pas en pause les tâches planifiées.
+Ensuite tout est automatique : GitHub recalcule les prédictions chaque jour vers 6 h, 12 h, 15 h et 19 h (heure de Paris ; GitHub peut décaler ces horaires), même si votre PC est éteint. Un « commit » vide est fait le 1ᵉʳ du mois pour que GitHub ne mette pas en pause les tâches planifiées.
 
 À savoir : sur un compte gratuit, la page est publique. Elle ne contient que des prédictions ; vos paris restent sur votre téléphone.
 
@@ -84,7 +94,7 @@ Les cotes de ces opérateurs agréés ANJ viennent de [The Odds API](https://the
 2. Sur GitHub : **Settings → Secrets and variables → Actions → New repository secret**. Nom : `ODDS_API_KEY`, valeur : la clé.
 3. Onglet **Actions** → « Mise à jour des prédictions » → **Run workflow**.
 
-Budget : 8 championnats × 2 marchés (1N2, ±2,5 buts), au plus une fois par jour, soit 496 crédits maximum par mois. Le relevé se fait de préférence l'après-midi ; si GitHub saute ou retarde ce run (fréquent), le run suivant le rattrape dès que les cotes ont plus de 30 h. Chaque *Run workflow* manuel force un nouveau relevé et coûte 16 crédits. Le relevé s'arrête de lui-même avant d'épuiser le quota. Pour changer les championnats, ajoutez dans le workflow la variable `ODDS_API_LEAGUES` (ex. `F1,E0,SP1,I1,D1`) : moins de ligues, c'est aussi moins de crédits. Dans l'app, cochez dans **Réglages → Mes bookmakers** ceux où vous avez un compte.
+Budget : 2 crédits par championnat relevé (1N2, ±2,5 buts). L'endpoint gratuit `/events` indique quels championnats jouent dans les 30 h : seuls ceux-là sont relevés, au plus toutes les 6 h, dans une enveloppe quotidienne calculée sur les crédits restants du mois (les jours calmes laissent plus pour le week-end ; 10 crédits gardés en réserve). Les pushes de code ne dépensent rien. Chaque *Run workflow* manuel relève les 8 championnats (16 crédits). Le relevé s'arrête de lui-même avant d'épuiser le quota. Pour changer les championnats, ajoutez dans le workflow la variable `ODDS_API_LEAGUES` (ex. `F1,E0,SP1,I1,D1`) : moins de ligues, c'est aussi moins de crédits. Dans l'app, cochez dans **Réglages → Mes bookmakers** ceux où vous avez un compte.
 
 ## Utilisation sur le PC
 
@@ -120,7 +130,8 @@ predictor/
   backtest.py  backtest walk-forward, calibration, stratégies
   news.py      actualités Google News RSS, détection des absences
   schedule.py  calendrier ESPN des 8 prochains jours + rapprochement des noms d'équipes
-  odds_api.py  cotes Winamax/Betclic/Unibet/PMU/NetBet (The Odds API, quota et cache)
+  odds_api.py  cotes Winamax/Betclic/Unibet/PMU/NetBet + Pinnacle/Betfair (The Odds API, budget et cache)
+  clv_study.py test de la règle de l'assistant à la cote de clôture (CLV)
   build.py     orchestre tout et écrit site/data/*.json
   icons.py     génère les icônes de l'app
 site/          application web (HTML/CSS/JS sans dépendance, installable, hors-ligne)

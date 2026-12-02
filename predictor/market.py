@@ -20,7 +20,10 @@ def demargin(odds: Sequence[float]) -> list[float]:
     total = sum(inv)
     if total <= 1.0:  # no margin (or exchange-like book): proportional is exact enough
         return [v / total for v in inv]
-    k = brentq(lambda x: sum(v**x for v in inv) - 1.0, 1.0, 5.0)
+    try:
+        k = brentq(lambda x: sum(v**x for v in inv) - 1.0, 1.0, 50.0)
+    except ValueError:  # absurd quote (huge margin): fall back to proportional rather than crash
+        return [v / total for v in inv]
     return [v**k for v in inv]
 
 

@@ -47,14 +47,25 @@ def test_parse_event_reads_1x2_and_totals_25_only() -> None:
 
 
 class FakeApi:
-    def __init__(self, remaining: int = 100, status: int = 200) -> None:
-        self.calls: list[str] = []
+    """Odds endpoint costs 2 credits; the events endpoint is free and lists the `soon` sports."""
+
+    def __init__(self, remaining: int = 100, status: int = 200, soon: tuple[str, ...] = ("ligue_one",),
+                 kickoff: str = "2026-12-01T19:00:00Z") -> None:
+        self.calls: list[str] = []      # priced (paid) requests only
+        self.events: list[str] = []
         self.remaining = remaining
         self.status = status
+        self.soon = soon
+        self.kickoff = kickoff
 
     def __call__(self, url, params, headers, timeout):
+        assert headers == {"x-api-key": "k"}
+        if url.endswith("/events"):
+            self.events.append(url)
+            body = [{"commence_time": self.kickoff}] if any(s in url for s in self.soon) else []
+            return httpx.Response(200, json=body, request=httpx.Request("GET", url))
         self.calls.append(url)
-        assert headers == {"x-api-key": "k"} and params["markets"] == "h2h,totals"
+        assert params["markets"] == "h2h,totals"
         # 7 bookmakers <= 10 = one region: Pinnacle and Betfair cost no extra credit.
         assert params["bookmakers"] == "winamax_fr,betclic_fr,unibet_fr,pmu_fr,netbet_fr,pinnacle,betfair_ex_eu"
         assert "regions" not in params
@@ -64,42 +75,49 @@ class FakeApi:
                               request=httpx.Request("GET", url))
 
 
-def test_fetch_respects_quota_and_daily_cache(tmp_path, monkeypatch) -> None:
+AT = lambda d, h, mi=0: datetime(2026, 12, d, h, mi, tzinfo=timezone.utc)  # noqa: E731
+
+
+def test_fetch_prices_only_leagues_playing_soon(tmp_path, monkeypatch) -> None:
     cache = tmp_path / "odds.json"
-    api = FakeApi(remaining=5)  # enough for 2 leagues only (2 credits each)
+    api = FakeApi(remaining=300, soon=("ligue_one", "soccer_epl"))
     monkeypatch.setattr(httpx, "get", api)
     monkeypatch.delenv("ODDS_API_LEAGUES", raising=False)
-    afternoon = datetime(2026, 12, 1, 15, 0, tzinfo=timezone.utc)
 
-    first = odds_api.fetch(api_key="k", now=afternoon, force=False, cache_path=cache)
-    assert len(api.calls) == 2 and "quota épuisé : récupération arrêtée" in first["errors"]
-    assert "F1" in first["leagues"] and json.loads(cache.read_text(encoding="utf-8"))["fetched_at"]
+    first = odds_api.fetch(api_key="k", now=AT(1, 10), force=False, cache_path=cache, event="schedule")
+    assert len(api.events) == 8 and len(api.calls) == 2            # 8 free checks, 2 leagues priced
+    assert set(first["league_fetched_at"]) == {"F1", "E0"} and "F1" in first["leagues"]
+    assert first["spent"] == {"date": "2026-12-01", "credits": 4}
 
-    # Same day, later run: served from cache, no request spent.
-    again = odds_api.fetch(api_key="k", now=datetime(2026, 12, 1, 20, 0, tzinfo=timezone.utc), force=False,
-                           cache_path=cache)
-    assert len(api.calls) == 2 and again["fetched_at"] == first["fetched_at"]
-    # Next morning (before 14:00 UTC): still cached; next afternoon: refreshed.
-    odds_api.fetch(api_key="k", now=datetime(2026, 12, 2, 6, 0, tzinfo=timezone.utc), force=False, cache_path=cache)
+    # 3 h later: those leagues are fresh (< 6 h), nothing else plays soon -> no credit spent.
+    odds_api.fetch(api_key="k", now=AT(1, 13), force=False, cache_path=cache, event="schedule")
     assert len(api.calls) == 2
+    # 7 h later: re-priced (odds closer to kick-off).
+    odds_api.fetch(api_key="k", now=AT(1, 17), force=False, cache_path=cache, event="schedule")
+    assert len(api.calls) == 4
 
 
-def test_fetch_survives_delayed_or_skipped_runs(tmp_path, monkeypatch) -> None:
+def test_code_push_never_spends_credits(tmp_path, monkeypatch) -> None:
     cache = tmp_path / "odds.json"
-    monkeypatch.setattr(httpx, "get", api := FakeApi(remaining=400))
-    monkeypatch.setenv("ODDS_API_LEAGUES", "F1")
-    at = lambda d, h, mi=0: datetime(2026, 12, d, h, mi, tzinfo=timezone.utc)  # noqa: E731
-    cache.write_text(json.dumps({"fetched_at": at(1, 6, 45).isoformat(), "leagues": {"F1": []}}), encoding="utf-8")
+    cache.write_text(json.dumps({"fetched_at": AT(1, 6).isoformat(), "leagues": {"F1": []}}), encoding="utf-8")
+    monkeypatch.setattr(httpx, "get", api := FakeApi())
+    out = odds_api.fetch(api_key="k", now=AT(2, 9), force=False, cache_path=cache, event="push")
+    assert api.calls == [] and api.events == [] and out["leagues"] == {"F1": []}
+    assert out["league_fetched_at"] == {"F1": AT(1, 6).isoformat()}  # old cache format upgraded
 
-    odds_api.fetch(api_key="k", now=at(1, 23, 28), force=False, cache_path=cache)  # same day: never twice
-    assert len(api.calls) == 0
-    odds_api.fetch(api_key="k", now=at(2, 7, 42), force=False, cache_path=cache)   # new day, morning, 25 h old
-    assert len(api.calls) == 0
-    odds_api.fetch(api_key="k", now=at(2, 14, 30), force=False, cache_path=cache)  # afternoon: refreshed
-    assert len(api.calls) == 1
-    # Afternoon runs of day 3 skipped by GitHub: the next morning run catches up (> 30 h).
-    odds_api.fetch(api_key="k", now=at(4, 5, 20), force=False, cache_path=cache)
-    assert len(api.calls) == 2
+
+def test_daily_allowance_keeps_credits_for_the_rest_of_the_month(tmp_path, monkeypatch) -> None:
+    cache = tmp_path / "odds.json"
+    # 40 credits left on 28/12 (4 days incl. today): (40 - 10 reserve) // 4 = 7 -> 3 leagues max today.
+    cache.write_text(json.dumps({"remaining": "40", "leagues": {}}), encoding="utf-8")
+    soon = ("ligue_one", "ligue_two", "epl", "la_liga", "serie_a", "bundesliga", "primeira", "eredivisie")
+    monkeypatch.setattr(httpx, "get", api := FakeApi(remaining=40, soon=soon, kickoff="2026-12-28T19:00:00Z"))
+    monkeypatch.delenv("ODDS_API_LEAGUES", raising=False)
+    out = odds_api.fetch(api_key="k", now=datetime(2026, 12, 28, 9, 0, tzinfo=timezone.utc), force=False,
+                         cache_path=cache, event="schedule")
+    assert len(api.calls) == 3 and out["spent"]["credits"] == 6
+    assert any("budget du jour" in e for e in out["errors"])
+    assert odds_api._allowance({"remaining": "12"}, AT(28, 9)) == 0    # reserve never touched
 
 
 def test_fetch_without_key_does_nothing(tmp_path, monkeypatch) -> None:
@@ -110,9 +128,10 @@ def test_fetch_without_key_does_nothing(tmp_path, monkeypatch) -> None:
 def test_rejected_key_keeps_previous_odds(tmp_path, monkeypatch) -> None:
     cache = tmp_path / "odds.json"
     cache.write_text(json.dumps({"fetched_at": "2026-11-29T15:00:00+00:00", "leagues": {"F1": []}}), encoding="utf-8")
-    monkeypatch.setattr(httpx, "get", FakeApi(status=401))
+    monkeypatch.setattr(httpx, "get", FakeApi(status=401, kickoff="2026-12-01T19:00:00Z"))
+    monkeypatch.setenv("ODDS_API_LEAGUES", "F1")
     out = odds_api.fetch(api_key="k", now=datetime(2026, 12, 1, 15, 0, tzinfo=timezone.utc), force=False,
-                         cache_path=cache)
+                         cache_path=cache, event="schedule")
     assert out["leagues"] == {"F1": []} and out["errors"] == ["clé API refusée"]
 
 
@@ -147,3 +166,43 @@ def test_sharp_reference_beats_french_median() -> None:
 
     absurd = {"market": None, "model": model, "sharp_odds": {"Pinnacle": {"home": 1.1, "draw": 1.5, "away": 2.0}}}
     assert not build._use_sharp_reference(absurd, 0.0, 0.0)  # implausible book ignored
+
+
+def test_advice_only_with_fresh_pinnacle_quote() -> None:
+    from predictor import build
+
+    pin = {"home": 1.70, "draw": 4.2, "away": 5.9, "over25": 1.9, "under25": 2.0, "updated": "2026-12-02T14:05:00Z"}
+    base = {"reference_source": "Pinnacle", "kickoff": "2026-12-02T20:00:00+00:00", "sharp_odds": {"Pinnacle": pin},
+            "french_odds": {"fetched_at": "2026-12-02T14:23:00+00:00", "books": {}}}
+    assert build._advice(base) == {"1x2": True, "ou": True}
+    no_totals = {**base, "sharp_odds": {"Pinnacle": {**pin, "over25": None}}}
+    assert build._advice(no_totals) == {"1x2": True, "ou": False}          # never the stale O/U average
+    assert build._advice({**base, "reference_source": "BFE"}) == {"1x2": False, "ou": False}
+    assert build._advice({**base, "reference_source": "FR"}) == {"1x2": False, "ou": False}
+    old_quote = {**base, "sharp_odds": {"Pinnacle": {**pin, "updated": "2026-12-01T20:00:00Z"}}}
+    assert build._advice(old_quote) == {"1x2": False, "ou": False}         # Pinnacle quote 18 h old
+    far = {**base, "kickoff": "2026-12-05T20:00:00+00:00"}
+    assert build._advice(far) == {"1x2": False, "ou": False}               # match 3 days after the snapshot
+
+
+def test_demargin_survives_absurd_quotes() -> None:
+    from predictor.market import demargin
+
+    p = demargin([1.01, 1.02, 1.03])  # 194 % margin: no crash
+    assert abs(sum(p) - 1) < 1e-9
+
+
+def test_clv_study_judges_by_closing_line(tmp_path) -> None:
+    from predictor import clv_study
+
+    head = "Div,FTR,PSH,PSD,PSA,PSCH,PSCD,PSCA,B365H,B365D,B365A,BWH,BWD,BWA\n"
+    # Bet365 pays 2.30 on the home side while Pinnacle says ~2.0 and closes at 2.0: shown edge, no real edge.
+    line = "E0,{r},2.04,3.5,3.9,2.04,3.5,3.9,2.30,3.3,3.5,2.0,3.3,3.6\n"
+    season = tmp_path / "2526"
+    season.mkdir()
+    (season / "E0.csv").write_text(head + "".join(line.format(r=r) for r in "HAHDAHDAAH" * 2), encoding="latin-1")
+    out = clv_study.study(tmp_path)
+    s = out["references"]["Pinnacle"]["edge_5pct"]
+    assert s["bets"] == 20 and s["clv"] > 0.05   # closing price unchanged: the edge was real here
+    top = [b for b in out["references"]["Pinnacle"]["buckets"] if b["shown"] > 0.05][0]
+    assert top["closing"] == top["shown"]  # unchanged closing price -> CLV equals shown edge

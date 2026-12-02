@@ -9,7 +9,7 @@ import time
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
-from predictor import backtest, model, odds_api, schedule
+from predictor import backtest, clv_study, model, odds_api, schedule
 from predictor.config import LEAGUES, NEWS_DAYS, SITE_DATA_DIR, UPCOMING_DAYS, history_seasons
 from predictor.data import FootballDataClient, Match, Odds3
 from predictor.market import blend, implied_pair, implied_probabilities, margin
@@ -86,6 +86,36 @@ def _use_sharp_reference(m: dict, w_1x2: float, w_ou: float) -> bool:
     return False
 
 
+ADVICE_MAX_QUOTE_AGE_H = 6.0   # Pinnacle quote at most 6 h older than the bookmakers' snapshot
+ADVICE_MAX_LEAD_H = 36.0       # no advice on a match more than 36 h after the snapshot
+
+
+def _iso(value: str) -> datetime:
+    return datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+
+
+def _advice(m: dict) -> dict:
+    """Markets on which the app may advise a bet.
+
+    Audit (02/12/2026, 3 seasons, judged by the closing line): only a *Pinnacle* quote taken at the
+    same time as the bookmakers' prices is a fair judge. Betfair pre-match quotes from football-data
+    selected losing bets (CLV -7 %), and the French median is circular. Totals need Pinnacle's own
+    over/under 2.5 quote (never the stale football-data average)."""
+    no = {"1x2": False, "ou": False}
+    pin = (m.get("sharp_odds") or {}).get("Pinnacle")
+    if m.get("reference_source") != "Pinnacle" or not pin or not m.get("french_odds"):
+        return no
+    try:
+        snapshot = _iso(m["french_odds"]["fetched_at"])
+        if pin.get("updated") and (snapshot - _iso(pin["updated"])).total_seconds() / 3600 > ADVICE_MAX_QUOTE_AGE_H:
+            return no
+        if (_iso(m["kickoff"]) - snapshot).total_seconds() / 3600 > ADVICE_MAX_LEAD_H:
+            return no
+    except (KeyError, TypeError, ValueError):
+        return no
+    return {"1x2": True, "ou": bool(pin.get("over25") and pin.get("under25"))}
+
+
 def _use_french_consensus(m: dict, w_1x2: float, w_ou: float) -> bool:
     """No sharp odds but French bookmakers' odds known: use their margin-free median as the
     market reference (much more reliable than the model alone, see backtest)."""
@@ -150,6 +180,10 @@ def build(skip_backtest: bool = False, with_news: bool = True, with_schedule: bo
         logger.info("Running walk-forward backtest")
         start = datetime(int("20" + seasons[1][:2]), 7, 1)
         summary = backtest.summarize(backtest.run(history, start))
+        try:  # closing-line test of the assistant's rule (see predictor/clv_study.py)
+            summary["clv_study"] = clv_study.study()
+        except (OSError, ValueError) as exc:
+            logger.warning("CLV study failed: %s", exc)
         summary["generated_at"] = datetime.now(timezone.utc).isoformat()
         backtest_file.write_text(json.dumps(summary, ensure_ascii=False, indent=1), encoding="utf-8")
     weights = summary.get("weights", {"model_1x2": 0.0, "model_ou25": 0.0})
@@ -253,6 +287,8 @@ def build(skip_backtest: bool = False, with_news: bool = True, with_schedule: bo
     french_count = odds_api.attach(matches_out, french, teams_by_league) if french.get("leagues") else 0
     sharp_reference = sum(_use_sharp_reference(m, w_1x2, w_ou) for m in matches_out)
     french_reference = sum(_use_french_consensus(m, w_1x2, w_ou) for m in matches_out)
+    for m in matches_out:
+        m["advice"] = _advice(m)
 
     generated_at = datetime.now(timezone.utc).isoformat()
     payload = {
@@ -295,6 +331,7 @@ def build(skip_backtest: bool = False, with_news: bool = True, with_schedule: bo
         "matches_with_odds": sum(1 for m in matches_out if m["market"]),
         "matches_with_french_odds": french_count,
         "matches_with_sharp_reference": sharp_reference,
+        "matches_with_advice": sum(1 for m in matches_out if m["advice"]["1x2"]),
         "matches_with_french_reference": french_reference,
         "odds_api_remaining": french.get("remaining"),
         "odds_api_errors": french.get("errors", []),

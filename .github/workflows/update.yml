@@ -4,8 +4,11 @@ on:
   schedule:
     # Off the top of the hour: GitHub delays or drops scheduled runs at :00 most often.
     - cron: "17 5 * * *"   # every day 05:17 UTC (06:17/07:17 Paris)
+    - cron: "47 10 * * *"  # 10:47 UTC: odds before the weekend midday games
     - cron: "23 14 * * *"  # every day 14:23 UTC: fresher news and odds before evening games
-    - cron: "41 18 * * *"  # backup if the afternoon run was skipped (odds fetched at most once a day)
+    - cron: "41 18 * * *"  # 18:41 UTC: last prices before late games (or backup if a run was skipped)
+    # Odds credits are spent only on leagues playing in the next 30 h, within a daily allowance
+    # (predictor/odds_api.py); code pushes never spend credits.
   workflow_dispatch: {}     # manual "Run workflow" button
   push:
     branches: [main]
