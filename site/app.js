@@ -1,5 +1,5 @@
 /* Cote Juste — static PWA. Data: data/*.json built by `python -m predictor.build`.
-   Personal data (settings, typed FDJ odds, bet journal) stays in this browser (localStorage). */
+   Personal data (settings, typed odds, bet journal) stays in this browser (localStorage). */
 "use strict";
 
 const DEFAULT_SETTINGS = {
@@ -91,14 +91,6 @@ const leagueLabel = (code) => {
 };
 const minOdds = (p) => (p > 0 ? (1 + state.settings.minEdge) / p : null);
 
-/* ParionsSport publishes no odds feed: its usual 1N2 margin is estimated at ~12 % (French books
-   measured on 01/12/2026: Betclic 10 %, Winamax/NetBet/PMU 13 %, Unibet 14 %; FDJ is among the
-   highest). A usual FDJ price is therefore ≈ fair / 1.12, i.e. an expected value of ≈ −11 %. */
-const FDJ_MARGIN = 0.12;
-const fdjTypical = (p) => (p > 0 ? 1 / p / (1 + FDJ_MARGIN) : null);
-const FDJ_TYPICAL_EV = 1 / (1 + FDJ_MARGIN) - 1;
-const boostNeeded = () => (1 + state.settings.minEdge) * (1 + FDJ_MARGIN) - 1; // vs the usual FDJ price
-
 function stakeFor(p, o) {
   const s = state.settings;
   if (!(o > 1)) return 0;
@@ -107,7 +99,7 @@ function stakeFor(p, o) {
   return Math.round(frac * s.bankroll * 100) / 100;
 }
 
-function fdjKey(matchId, market) { return `fdj:${matchId}:${market}`; }
+function oddsKey(matchId, market) { return `odds:${matchId}:${market}`; }
 
 /* ------------------------------------------------------------------ data */
 async function fetchJson(path) {
@@ -271,8 +263,7 @@ function viewMatches() {
     .concat(present.map((c) => `<button class="chip ${state.league === c ? "active" : ""}" data-league="${c}">${esc(leagueLabel(c))}</button>`))
     .join("");
   let html = limitBanner() + `<div class="chips">${chips}</div>`;
-  html += `<div class="notice info small">Pour chaque issue : <b>probabilité</b> et <b>cote FDJ minimale</b> à exiger (marge de sécurité ${pct(state.settings.minEdge)}). En dessous, le pari a une espérance négative.</div>
-    <div class="notice warn small">Une cote ParionsSport <b>habituelle</b> est environ ${pct(FDJ_MARGIN)} sous la cote juste : espérance typique <b>${signedPct(FDJ_TYPICAL_EV)}</b> par pari. Les ✅ y sont donc rares : ils viennent presque toujours d'une <b>cote boostée</b> d'au moins +${pct(boostNeeded())} (vérificateur dans « Aujourd'hui »).</div>`;
+  html += `<div class="notice info small">Pour chaque issue : <b>probabilité</b> et <b>cote minimale</b> à exiger (marge de sécurité ${pct(state.settings.minEdge)}). En dessous, le pari a une espérance négative.</div>`;
   if (!matches.length) {
     return html + `<div class="empty">Aucun match à venir pour l'instant.<br><span class="small">La liste est alimentée deux fois par semaine (mardi et vendredi en général).</span></div>`;
   }
@@ -319,13 +310,13 @@ function detailHtml(m) {
   const rows = MARKETS.map((mk) => {
     const p = m.prob[mk.key];
     if (p == null) return "";
-    const saved = store.get(fdjKey(m.id, mk.key), "");
+    const saved = store.get(oddsKey(m.id, mk.key), "");
     return `<tr data-market="${mk.key}">
       <td><b>${esc(mk.short)}</b><div class="muted" style="font-size:11px">${esc(mk.hint)}</div></td>
       <td class="num">${pct(p, 1)}</td>
-      <td class="num">${odd(1 / p)}<div class="muted" style="font-size:11px" title="cote FDJ habituelle estimée">FDJ ~${odd(fdjTypical(p))}</div></td>
+      <td class="num">${odd(1 / p)}</td>
       <td class="num"><b>${odd(minOdds(p))}</b></td>
-      <td><input class="odds-input" inputmode="decimal" placeholder="cote" value="${esc(saved)}" aria-label="Cote FDJ ${esc(mk.label)}"></td>
+      <td><input class="odds-input" inputmode="decimal" placeholder="cote" value="${esc(saved)}" aria-label="Cote ${esc(mk.label)}"></td>
       <td class="verdict"></td>
     </tr>`;
   }).join("");
@@ -373,7 +364,7 @@ function detailHtml(m) {
       <div class="row" style="justify-content:space-between;margin-top:4px"><span class="muted small">Scores les plus probables</span><span class="num small">${m.top_scores.map(([s, p]) => `${esc(s)} (${pct(p)})`).join(" · ")}</span></div>
     </div>
 
-    <h3>Paris : entrez la cote FDJ</h3>
+    <h3>Tester une cote</h3>
     <div class="card" style="padding:8px 10px">
       <div class="seg" role="tablist" aria-label="Type de pari">
         <button data-mode="normal" class="${state.betMode === "normal" ? "active" : ""}">Normal</button>
@@ -382,11 +373,10 @@ function detailHtml(m) {
       </div>
       <p class="muted small" id="modeHelp" style="margin:0 0 6px"></p>
       <table class="markets">
-        <tr><th>Issue</th><th>Proba</th><th>Juste</th><th>Min FDJ</th><th>FDJ</th><th></th></tr>
+        <tr><th>Issue</th><th>Proba</th><th>Juste</th><th>Min</th><th>Cote</th><th></th></tr>
         ${rows}
       </table>
-      <p class="muted small" style="margin:8px 0 0">« Juste » = cote sans marge. « Min FDJ » = cote juste + ${pct(state.settings.minEdge)} de sécurité. Tapez la cote affichée sur ParionsSport pour voir l'espérance et la mise conseillée.</p>
-      <p class="muted small" style="margin:6px 0 0">« FDJ ~ » = cote ParionsSport habituelle estimée (marge ≈ ${pct(FDJ_MARGIN)}, espérance ≈ ${signedPct(FDJ_TYPICAL_EV)}). Il faut donc un boost d'environ +${pct(boostNeeded())} sur la cote habituelle pour atteindre le minimum.</p>
+      <p class="muted small" style="margin:8px 0 0">« Juste » = cote sans marge. « Min » = cote juste + ${pct(state.settings.minEdge)} de sécurité. Tapez la cote d'un bookmaker pour voir l'espérance et la mise conseillée.</p>
       <div id="addBet"></div>
     </div>
 
@@ -413,13 +403,13 @@ function detailHtml(m) {
     <h3>Cotes du marché (1N2)</h3>
     <div class="card"><table><tr><th></th><th>1</th><th>N</th><th>2</th></tr>
       ${oddsRow(`Référence (${esc(m.reference_source || "–")})`, odds.reference)}${oddsRow("Moyenne bookmakers", odds.average)}${oddsRow("Meilleure cote", odds.best)}
-    </table>${odds.average_margin != null ? `<p class="muted small">Marge moyenne des bookmakers : ${pct(odds.average_margin, 1)}. La marge FDJ est en général plus élevée.</p>` : ""}</div>`;
+    </table>${odds.average_margin != null ? `<p class="muted small">Marge moyenne des bookmakers : ${pct(odds.average_margin, 1)}.</p>` : ""}</div>`;
 }
 
 const NO_MARKET_HELP = "<b>Pas encore de cote de référence pour ce match</b> : l'app n'émet ni ✅ ni mise, car le modèle seul se trompe trop souvent sur la valeur (−18 % sur les tests). Revenez quand les cotes seront publiées.";
 const MODE_HELP = {
-  normal: "Tapez la cote affichée sur ParionsSport.",
-  boost: "Tapez la cote <b>boostée</b>. Les boosts sont souvent les seuls paris FDJ à espérance positive : vérifiez-les tous.",
+  normal: "Tapez la cote proposée par le bookmaker.",
+  boost: "Tapez la cote <b>boostée</b>. Les boosts dépassent parfois le juste prix : vérifiez-les.",
   freebet: "Freebet : la mise n'est pas rendue si vous gagnez. Le bon choix maximise la <b>conversion</b> = probabilité × (cote − 1), en général sur des cotes de 3 à 6.",
 };
 
@@ -462,7 +452,7 @@ function updateVerdicts(m) {
     const input = tr.querySelector("input");
     const out = tr.querySelector(".verdict");
     const o = parseOdds(input.value);
-    store.set(fdjKey(m.id, key), input.value.trim() ? input.value.trim() : "");
+    store.set(oddsKey(m.id, key), input.value.trim() ? input.value.trim() : "");
     if (!o) { out.textContent = ""; out.className = "verdict"; return; }
     const inCombo = state.combo.some((l) => l.matchId === m.id && l.market === key);
     const comboBtn = mode === "freebet" ? "" :
@@ -596,7 +586,7 @@ function closeDetail() {
 function comboBlock() {
   const legs = state.combo;
   if (!legs.length) {
-    return `<div class="card small muted">Aucune sélection. Dans un match, tapez une cote FDJ puis « + combiné ». Une sélection par match.</div>`;
+    return `<div class="card small muted">Aucune sélection. Dans un match, tapez une cote puis « + combiné ». Une sélection par match.</div>`;
   }
   const p = legs.reduce((s, l) => s * l.p, 1);
   const product = legs.reduce((s, l) => s * l.o, 1);
@@ -613,11 +603,11 @@ function comboBlock() {
       <span class="num" style="text-align:right">${odd(l.o)}<br><span class="small ${evLegs[i] >= 0 ? "pos" : "neg"}">${signedPct(evLegs[i])}</span><br><button class="mini" data-unleg="${i}">retirer</button></span></div>`).join("")}
     <div class="row" style="justify-content:space-between;margin-top:8px"><span>Probabilité que tout passe</span><b class="num">${pct(p, 1)}</b></div>
     <div class="row" style="justify-content:space-between"><span>Cote juste du combiné</span><b class="num">${odd(1 / p)}</b></div>
-    <label class="field"><span>Cote combinée FDJ (laissez vide = produit ${odd(product)} ; saisissez-la si un bonus combiné s'applique)</span>
+    <label class="field"><span>Cote combinée (laissez vide = produit ${odd(product)} ; saisissez-la si un bonus combiné s'applique)</span>
       <input id="comboOdds" inputmode="decimal" value="${esc(store.get("comboOdds", ""))}" placeholder="${odd(product)}"></label>
     <div class="row" style="justify-content:space-between">${verdict}
       <span class="row"><button class="btn small secondary" id="comboClear">Vider</button>${stake > 0 ? `<button class="btn small" id="comboAdd" data-stake="${stake}">Ajouter au suivi</button>` : ""}</span></div>
-    <p class="muted small" style="margin:8px 0 0">Les marges FDJ se multiplient : un combiné n'est intéressant que si <b>chaque</b> sélection est déjà ✅, ou si un bonus combiné compense.</p>
+    <p class="muted small" style="margin:8px 0 0">Les marges des bookmakers se multiplient : un combiné n'est intéressant que si <b>chaque</b> sélection est déjà ✅, ou si un bonus combiné compense.</p>
   </div>`;
 }
 
@@ -738,20 +728,20 @@ function comboCard(c, title, id) {
 
 /* ------------------------------------------------------------------ guaranteed-profit tools */
 const OUTCOME_GROUPS = [["home", "draw", "away"], ["over25", "under25"]];
-const FDJ = "ParionsSport";
+const TYPED = "Cote saisie";
 
 /* Prices the user can actually take: the French books ticked in Settings (+ `extra`, e.g. the
-   freebet's bookmaker) and the FDJ odds the user typed. */
+   freebet's bookmaker) and the odds the user typed. */
 function allPrices(m, extra = null) {
   const books = Object.fromEntries(
     Object.entries(m.french_odds?.books || {}).filter(([b]) => state.settings.books.includes(b) || b === extra),
   );
-  const fdj = {};
+  const typed = {};
   for (const k of ["home", "draw", "away", "over25", "under25"]) {
-    const o = parseOdds(store.get(fdjKey(m.id, k), ""));
-    if (o) fdj[k] = o;
+    const o = parseOdds(store.get(oddsKey(m.id, k), ""));
+    if (o) typed[k] = o;
   }
-  if (Object.keys(fdj).length) books[FDJ] = fdj;
+  if (Object.keys(typed).length) books[TYPED] = typed;
   return books;
 }
 
@@ -814,13 +804,13 @@ function freebetPlans(freeBook, amount) {
 }
 
 function guaranteedBlock() {
-  const fbBook = store.get("fbBook", "Winamax");
+  const fbBook = FR_BOOKS.includes(store.get("fbBook", "Winamax")) ? store.get("fbBook", "Winamax") : "Winamax";
   const fbAmount = Number(store.get("fbAmount", 10)) || 10;
   const plans = freebetPlans(fbBook, fbAmount);
   state.fbPlans = plans;
   const { found, closest } = surebets();
   const lbl = (k) => MARKETS.find((x) => x.key === k).short;
-  const bookOptions = [...FR_BOOKS, FDJ].map((b) => `<option ${b === fbBook ? "selected" : ""}>${b}</option>`).join("");
+  const bookOptions = FR_BOOKS.map((b) => `<option ${b === fbBook ? "selected" : ""}>${b}</option>`).join("");
 
   const planHtml = plans.length ? plans.map((p, i) => `<div class="card" style="padding:10px 12px">
       <div class="match-head"><span>${esc(leagueLabel(p.m.league))} · ${fmtShort.format(new Date(p.m.kickoff))}</span><span class="pill">+${eur(p.profit)} garantis</span></div>
@@ -830,14 +820,12 @@ function guaranteedBlock() {
       <div class="row" style="justify-content:space-between;margin-top:6px"><span class="muted small">Conversion ${pct(p.rate)} · vérifiez les cotes avant de miser</span>
         <button class="mini" data-fbplay="${i}">J'ai joué</button></div>
     </div>`).join("")
-    : `<div class="card small muted">${fbBook === FDJ
-        ? "Pour un freebet ParionsSport, tapez d'abord les cotes FDJ dans un ou plusieurs matchs (onglet Matchs) : l'app calculera la couverture chez les autres bookmakers."
-        : "Aucune cote disponible pour ce bookmaker pour l'instant."}</div>`;
+    : `<div class="card small muted">Aucune cote disponible pour ce bookmaker pour l'instant.</div>`;
 
   const sureHtml = found.length
     ? found.map((s) => `<div class="card" style="padding:10px 12px"><b>${esc(s.m.home)} – ${esc(s.m.away)}</b> · gain garanti ${pct(1 / s.sum - 1, 1)}
         ${s.picks.map((p) => `<div class="leg"><span>${esc(lbl(p.key))} : ${pct((1 / p.odds) / s.sum, 1)} de la mise totale</span><span class="num">${esc(p.book)} ${odd(p.odds)}</span></div>`).join("")}</div>`).join("")
-    : `<div class="card small muted">Aucun surebet en ce moment${closest ? ` (le plus proche : ${esc(closest.m.home)} – ${esc(closest.m.away)}, ${pct(closest.sum, 1)} au lieu de moins de 100 %)` : ""}. C'est normal en France : la loi plafonne le taux de retour aux joueurs, les marges sont trop fortes pour l'arbitrage. Les cotes FDJ que vous tapez sont incluses dans la recherche.</div>`;
+    : `<div class="card small muted">Aucun surebet en ce moment${closest ? ` (le plus proche : ${esc(closest.m.home)} – ${esc(closest.m.away)}, ${pct(closest.sum, 1)} au lieu de moins de 100 %)` : ""}. C'est normal en France : la loi plafonne le taux de retour aux joueurs, les marges sont trop fortes pour l'arbitrage.</div>`;
 
   return `<h2>💰 Gains garantis</h2>
     <div class="notice info small">Les seuls gains <b>sûrs</b> accessibles à un particulier : convertir les freebets (bonus de bienvenue, promos) en argent réel en couvrant les autres issues chez un autre bookmaker, et les rares erreurs de cotes (surebets).</div>
@@ -918,13 +906,13 @@ function boostResultHtml() {
   const p = m?.prob[key];
   if (!m || !p) return `<p class="muted small" style="margin:6px 0 0">Choisissez le match et l'issue du boost.</p>`;
   const o = parseOdds(store.get("boostOdds", ""));
-  const head = `<div class="row" style="justify-content:space-between;margin-top:6px"><span class="small">Probabilité ${pct(p, 1)} · juste ${odd(1 / p)} · FDJ habituelle ~${odd(fdjTypical(p))}</span></div>
+  const head = `<div class="row" style="justify-content:space-between;margin-top:6px"><span class="small">Probabilité ${pct(p, 1)} · juste ${odd(1 / p)}</span></div>
     <div class="row" style="justify-content:space-between"><span>Boost rentable si cote ≥</span><b class="num" style="font-size:17px">${odd(minOdds(p))}</b></div>`;
   if (!o) return head;
   const ev = p * o - 1;
   const stake = stakeFor(p, o);
   const verdict = ev >= state.settings.minEdge
-    ? `<div class="notice info small" style="margin:6px 0 0"><span class="verdict good">✅ ${signedPct(ev)}</span> Boost rentable. Mise conseillée <b>${eur(stake)}</b> (souvent plafonnée par la FDJ sur les boosts).
+    ? `<div class="notice info small" style="margin:6px 0 0"><span class="verdict good">✅ ${signedPct(ev)}</span> Boost rentable. Mise conseillée <b>${eur(stake)}</b> (souvent plafonnée par le bookmaker sur les boosts).
         <div style="margin-top:6px"><button class="btn small" id="boostPlay" data-stake="${stake}">J'ai joué ce boost</button></div></div>`
     : ev > 0
       ? `<div class="notice small" style="margin:6px 0 0"><span class="verdict">≈ ${signedPct(ev)}</span> Légèrement positif, sous la marge de sécurité de ${pct(state.settings.minEdge)} : à éviter ou mise minimale.</div>`
@@ -942,7 +930,7 @@ function boostBlock() {
   const marketOptions = LEG_MARKETS.map((k) => `<option value="${k}" ${k === key ? "selected" : ""}>${esc(MARKETS.find((x) => x.key === k).label)}</option>`).join("");
   return `<h2>🚀 Vérifier une cote boostée</h2>
     <div class="card">
-      <p class="small" style="margin:0 0 6px">À la FDJ, une cote normale rend en moyenne ${signedPct(FDJ_TYPICAL_EV)}. Les boosts (« cotes boostées », « super cotes ») sont la principale source de paris rentables : vérifiez-les tous ici avant de jouer.</p>
+      <p class="small" style="margin:0 0 6px">Les cotes boostées (« super cotes ») dépassent parfois le juste prix : vérifiez-les ici avant de jouer.</p>
       <label class="field" style="margin:6px 0"><span>Match</span><select id="boostMatch">${matchOptions}</select></label>
       <div class="row">
         <label class="field" style="flex:1;margin:0"><span>Issue boostée</span><select id="boostMarket">${marketOptions}</select></label>
@@ -964,19 +952,10 @@ function viewPicks() {
 
   // Everything else stays out of the way: one closed block at the bottom.
   html += `<details id="moreTools" class="card" style="margin-top:18px" ${store.get("toolsOpen", false) ? "open" : ""}>
-    <summary><b>Autres outils</b> <span class="muted small">boosts, freebets, combinés, ParionsSport</span></summary>`;
+    <summary><b>Autres outils</b> <span class="muted small">boosts, freebets, combinés</span></summary>`;
   html += boostBlock();
   html += guaranteedBlock();
 
-  // 2. To check on ParionsSport
-  const toCheck = legs.filter((l) => ["home", "draw", "away", "over25", "under25"].includes(l.key))
-    .sort((a, b) => b.ev - a.ev).slice(0, 6);
-  html += `<h2>Si vous jouez sur ParionsSport</h2>`;
-  html += toCheck.length
-    ? `<div class="card" style="padding:6px 12px">${toCheck.map((l) => `<div class="leg" data-match="${esc(l.m.id)}" style="cursor:pointer"><span>${esc(l.m.home)} – ${esc(l.m.away)}<br><span class="muted small">${esc(MARKETS.find((x) => x.key === l.key).label)} · ${pct(l.p)}</span></span>
-        <span style="text-align:right"><span class="muted small">jouer si FDJ ≥</span><br><b class="num" style="font-size:17px">${odd(minOdds(l.p))}</b></span></div>`).join("")}
-        <p class="muted small" style="margin:6px 0">Les plus proches d'être rentables. Si la cote FDJ est au moins égale, c'est un ✅ : ouvrez le match pour la mise.</p></div>`
-    : `<div class="card small muted">Aucun match avec cotes de référence sur cette période (elles sont publiées vers le mardi et le vendredi). Essayez « 3 jours ».</div>`;
 
   // 3. Combo of the day
   const chipsTarget = COMBO_TARGETS.map((t) => `<button class="chip ${t === target ? "active" : ""}" data-target="${t}">cote ≥ ${odd(t)}</button>`).join("");
@@ -998,8 +977,8 @@ function viewPicks() {
   html += `<h2>Mon combiné perso</h2>${comboBlock()}
     <h2>Freebets et cotes boostées</h2>
     <div class="card small">
-      <p><b>Cote boostée</b> : utilisez « Vérifier une cote boostée » plus haut, ou ouvrez le match et choisissez « Cote boostée ». Les boosts dépassent souvent la cote juste : c'est la source de valeur la plus fréquente à la FDJ.</p>
-      <p><b>Freebet</b> : ouvrez un match, choisissez « Freebet » et tapez les cotes FDJ. L'app indique l'issue qui convertit le mieux le freebet en argent réel (souvent une cote de 3 à 6, pas un favori).</p>
+      <p><b>Cote boostée</b> : utilisez « Vérifier une cote boostée » plus haut, ou ouvrez le match et choisissez « Cote boostée ». Les boosts dépassent souvent la cote juste : c'est une source de valeur fréquente.</p>
+      <p><b>Freebet</b> : ouvrez un match, choisissez « Freebet » et tapez les cotes du bookmaker. L'app indique l'issue qui convertit le mieux le freebet en argent réel (souvent une cote de 3 à 6, pas un favori).</p>
     </div></details>`;
   return html;
 }
@@ -1026,7 +1005,7 @@ function viewJournal() {
   </div>
   <p class="muted small">Sur moins de 200 paris, l'écart entre gain réel et gain attendu est surtout dû au hasard. Jugez la méthode sur la durée.</p>`;
   if (!bets.length) {
-    return html + `<div class="empty">Aucun pari enregistré.<br><span class="small">Ouvrez un match, tapez la cote FDJ, puis « Ajouter au suivi ».</span></div>` + journalTools();
+    return html + `<div class="empty">Aucun pari enregistré.<br><span class="small">Dans « Aujourd'hui », appuyez sur « J'ai joué » après avoir misé.</span></div>` + journalTools();
   }
   html += bets.map((b) => {
     const status = { pending: "⏳ en cours", won: "✅ gagné", lost: "❌ perdu", void: "↩️ annulé" }[b.status];
@@ -1089,7 +1068,7 @@ function viewMethod() {
       <tr><th>Marge exigée</th><th>Paris</th><th>Réussite</th><th>ROI</th></tr>
       ${(bt.line_shopping_best_odds || []).map((r) => `<tr><td>≥ ${pct(r.threshold)}</td><td class="num">${r.bets}</td><td class="num">${pct(r.hit_rate)}</td><td class="num ${r.roi >= 0 ? "pos" : "neg"}">${r.roi == null ? "–" : signedPct(r.roi)}</td></tr>`).join("")}
     </table>
-    <p class="muted small">Avec la cote <i>moyenne</i> des bookmakers, de telles opportunités sont rarissimes (${(bt.line_shopping_avg_odds || []).map((r) => r.bets).join(" / ")} paris) et perdantes. Les cotes FDJ étant en général sous la moyenne, attendez-vous à peu de paris « value ».</p></div>
+    <p class="muted small">Avec la cote <i>moyenne</i> des bookmakers, de telles opportunités sont rarissimes (${(bt.line_shopping_avg_odds || []).map((r) => r.bets).join(" / ")} paris) et perdantes.</p></div>
     <div class="notice warn"><b>Conclusion honnête :</b> aucun résultat ne prouve un avantage durable. Utilisez l'app pour <b>éviter les mauvais paris</b> (cote trop basse), choisir les moins mauvais, et contrôler vos mises, pas comme une promesse de gains.</div>
 
     <h2>4. Par championnat</h2>
@@ -1155,7 +1134,7 @@ function viewSettings() {
     </div>
     <h2>Mes bookmakers</h2>
     <div class="card">
-      <p class="small muted" style="margin-top:0">Cotes récupérées automatiquement une fois par jour. Cochez seulement ceux où vous avez un compte. ParionsSport (FDJ) : à saisir à la main, aucune source autorisée ne fournit ses cotes.</p>
+      <p class="small muted" style="margin-top:0">Cotes récupérées automatiquement une fois par jour. Cochez seulement ceux où vous avez un compte.</p>
       ${FR_BOOKS.map((b) => `<label class="row" style="padding:6px 0"><input type="checkbox" data-book="${b}" ${s.books.includes(b) ? "checked" : ""}> ${b}</label>`).join("")}
     </div>
     <h2>Installer l'application</h2>
@@ -1212,7 +1191,7 @@ document.addEventListener("click", (e) => {
   if (playBtn) {
     const c = playBtn.dataset.play === "ticket-best" ? state.todayCombos?.best : state.todayCombos?.bestMulti;
     if (!c) return;
-    const rawOdds = prompt("Cote obtenue sur ParionsSport (totale) :", odd(c.odds));
+    const rawOdds = prompt("Cote obtenue (totale) :", odd(c.odds));
     const o = parseOdds(rawOdds ?? "");
     if (!o) return;
     const rawStake = prompt("Mise (€) :", playBtn.dataset.stake);
@@ -1240,12 +1219,12 @@ document.addEventListener("click", (e) => {
     const key = store.get("boostMarket", "home");
     const o = parseOdds(store.get("boostOdds", ""));
     if (!m || !o) return;
-    const rawStake = prompt(`Mise sur ParionsSport à ${odd(o)} (€) :`, e.target.dataset.stake);
+    const rawStake = prompt(`Mise à ${odd(o)} (€) :`, e.target.dataset.stake);
     const stake = parseFloat(String(rawStake ?? "").replace(",", "."));
     if (!(stake > 0)) return;
     state.bets.unshift({
       id: `${Date.now()}`, matchId: m.id, league: m.league, kickoff: m.kickoff, home: m.home, away: m.away,
-      market: key, label: MARKETS.find((x) => x.key === key).label, book: FDJ,
+      market: key, label: MARKETS.find((x) => x.key === key).label, book: undefined,
       odds: o, stake, prob: m.prob[key], ev: m.prob[key] * o - 1, boosted: true,
       status: "pending", createdAt: new Date().toISOString(),
     });
