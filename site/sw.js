@@ -1,6 +1,6 @@
 /* Offline support. Online: always revalidate with the server (cache: "no-cache"), so the
    app code and the data are never stale after an update. Offline: last saved copy. */
-const VERSION = "cote-juste-v13";
+const VERSION = "cote-juste-v14";
 const SHELL = ["./", "index.html", "style.css", "app.js", "manifest.webmanifest", "icons/icon-192.png", "icons/icon-512.png"];
 
 self.addEventListener("install", (event) => {

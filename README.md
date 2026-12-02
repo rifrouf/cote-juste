@@ -10,7 +10,7 @@ Application mobile (PWA) d'aide à la décision pour les paris football : probab
 |---|---|
 | **Matchs** | Matchs à venir de 16 championnats européens, probabilités 1/N/2 et cote FDJ minimale pour chaque issue |
 | **Détail d'un match** | 10 marchés (1N2, double chance, ±2,5 buts, les deux équipes marquent). Vous tapez la cote FDJ, l'app calcule l'espérance de gain et la mise conseillée. Trois modes : *Normal*, *Cote boostée*, *Freebet* (meilleure conversion du freebet en argent réel). Bouton « + combiné ». On y trouve aussi la forme (xG), les confrontations, les actualités (absences signalées) et la comparaison modèle/marché |
-| **Aujourd'hui** | L'**assistant** du jour (aujourd'hui / demain / 3 jours) : 1) **les paris du jour**, chaque cote Winamax/Betclic/Unibet/PMU/NetBet supérieure au juste prix de Pinnacle, le plus probable en premier, avec le bookmaker, la cote minimale, la mise, les chances et le « pourquoi » (ou « ne misez pas » s'il n'y a rien) ; 2) **à vérifier sur ParionsSport**, la cote FDJ minimale à exiger ; un **vérificateur de cote boostée** (match, issue, cote boostée → verdict et mise immédiats) ; 3) **le ticket le plus sûr** pour une cote visée (1,5 à 10), simple ou combiné, avec sa vraie probabilité et son espérance, à copier en un geste et à ajouter au suivi ; 4) le combiné perso, les freebets et les boosts. Les paris se placent à la main sur ParionsSport : la FDJ interdit les robots |
+| **Aujourd'hui** | En tête, le **Plan de gain** : vous indiquez vos bonus (1er pari remboursé en freebet ou en argent, freebet offert) et l'app donne l'étape du jour, avec le match, le pari chez le bookmaker du bonus et les couvertures chez vos autres bookmakers (même gain quel que soit le résultat). Elle demande ensuite le résultat, enchaîne sur la conversion du freebet et tient le bilan. Ensuite, l'**assistant** du jour (aujourd'hui / demain / 3 jours) : 1) **les paris du jour**, chaque cote Winamax/Betclic/Unibet/PMU/NetBet supérieure au juste prix de Pinnacle, le plus probable en premier, avec le bookmaker, la cote minimale, la mise, les chances et le « pourquoi » (ou « ne misez pas » s'il n'y a rien) ; 2) **à vérifier sur ParionsSport**, la cote FDJ minimale à exiger ; un **vérificateur de cote boostée** (match, issue, cote boostée → verdict et mise immédiats) ; 3) **le ticket le plus sûr** pour une cote visée (1,5 à 10), simple ou combiné, avec sa vraie probabilité et son espérance, à copier en un geste et à ajouter au suivi ; 4) le combiné perso, les freebets et les boosts. Les paris se placent à la main sur ParionsSport : la FDJ interdit les robots |
 | **Suivi** | Journal de paris réglé automatiquement avec les résultats (combinés compris), bénéfice, ROI, limite de perte mensuelle, export/import |
 | **Méthode** | Résultats du backtest : précision, calibration, rentabilité réelle des stratégies, classement de force des équipes |
 | **Réglages** | Bankroll, marge de sécurité, fraction de Kelly, mise maximale, limite mensuelle |
@@ -42,6 +42,19 @@ Vos réglages, cotes tapées et paris restent **sur votre téléphone** (stockag
 - La méthode *power* reste la meilleure (log loss) face à la méthode proportionnelle et à celle de Shin.
 
 Conséquences dans l'app : un conseil (✅, mise) exige **Pinnacle relevé en même temps** que les bookmakers français, marché par marché (±2,5 buts : Pinnacle ±2,5 obligatoire), **moins de 36 h avant le match**, et **un seul pari par match**. La CLV du Suivi compare chaque pari au **dernier prix Pinnacle relevé après lui** : c'est l'indicateur à suivre (une centaine de paris suffit à se faire une idée). Seul gain démontré : la conversion des bonus et freebets.
+
+### Étude approfondie des stratégies (02/12/2026, 18 536 matchs 2023-2026)
+
+| Stratégie | Résultat |
+|---|---|
+| Tout jouer par tranche de cote (Bet365) | perd toujours : −0,5 % (cote < 1,3) à −21 % (cote > 5) ; les gros favoris perdent le moins |
+| Biais domicile / nul / extérieur / ±2,5 buts | tous perdants (−3 % à −11 %) |
+| Régression xG (équipes « malchanceuses ») | −8 % de ROI, CLV −9 % |
+| Cote Bet365/Bwin > juste prix Pinnacle | CLV ≈ 0 % : aucun avantage |
+| Meilleur prix de tout le marché (colonne Max) > Pinnacle | CLV +1,2 % à +3,7 % : petit avantage réel, qui demande des dizaines de bookmakers |
+| Bookmaker resté à l'ancien prix après une forte baisse Pinnacle | CLV +7 % à +14 % : le vrai avantage, mais il faut des relevés toutes les quelques minutes (offre payante) |
+
+D'où le **Plan de gain** (bonus couverts), seul gain fiable avec les bookmakers français.
 
 ## Ce que font les professionnels, et ce que l'app en reprend
 

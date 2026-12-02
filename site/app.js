@@ -743,6 +743,7 @@ function comboCard(c, title, id) {
 
 /* ------------------------------------------------------------------ guaranteed-profit tools */
 const OUTCOME_GROUPS = [["home", "draw", "away"], ["over25", "under25"]];
+const outcomeGroups = (m) => (m.sport ? [["home", "away"]] : OUTCOME_GROUPS);
 const TYPED = "Cote saisie";
 
 /* Prices the user can actually take: the French books ticked in Settings (+ `extra`, e.g. the
@@ -794,12 +795,12 @@ function surebets() {
    cover stake s_j = F (oX-1) / o_j, guaranteed profit = F (oX-1) (1 - sum 1/o_j). */
 function freebetPlans(freeBook, amount) {
   const plans = [];
-  for (const m of state.data.matches) {
+  for (const m of allEvents()) {
     if (new Date(m.kickoff) <= new Date()) continue;
     const books = allPrices(m, freeBook);
     const own = books[freeBook];
     if (!own) continue;
-    for (const group of OUTCOME_GROUPS) {
+    for (const group of outcomeGroups(m)) {
       for (const X of group) {
         const oX = own[X];
         if (!(oX > 1)) continue;
@@ -851,6 +852,137 @@ function guaranteedBlock() {
     </div><p class="muted small" style="margin:8px 0 0">Le freebet ne rend pas la mise : la meilleure conversion est en général sur une cote de 3 à 5, couverte ailleurs. Il faut un compte chez les bookmakers de couverture.</p></div>
     ${planHtml}
     <h3>Surebets</h3>${sureHtml}`;
+}
+
+/* ------------------------------------------------------------------ bonus plan (matched betting)
+   The only gain open to everyone: bookmakers' bonuses. Every bet is covered at another bookmaker,
+   so the result of the match does not matter. Bonuses are typed by the user (no public source). */
+const BONUS_TYPES = {
+  refund_fb: "1er pari remboursé en freebet",
+  refund_cash: "1er pari remboursé en argent",
+  freebet: "Freebet offert",
+};
+const FB_VALUE = 0.65;      // a freebet converts to about 65 % of its value in cash (conservative)
+const CASH_VALUE = 0.95;    // cash refund, usually to wager once more
+const QUAL_MIN_ODDS = 1.5;  // usual minimum odds of welcome offers
+const round2 = (v) => Math.round(v * 100) / 100;
+const loadBonus = () => store.get("bonus", {});
+const saveBonus = (b) => store.set("bonus", b);
+
+/* "First bet refunded": stake A on X at the bonus bookmaker, the other outcomes covered elsewhere.
+   Cover c_j = A (oX - r) / o_j makes every result worth the same:
+   profit = A (oX - 1) - sum c_j  (r = value of the refund: freebet ~0.65, cash ~0.95). */
+function qualifyingPlans(book, amount, r) {
+  const plans = [];
+  const now = Date.now();
+  for (const m of allEvents()) {
+    const k = new Date(m.kickoff).getTime();
+    if (k <= now + 30 * 60e3 || k > now + 3 * 864e5) continue;
+    const books = allPrices(m, book);
+    const own = books[book];
+    if (!own) continue;
+    for (const group of outcomeGroups(m)) {
+      for (const X of group) {
+        const oX = own[X];
+        if (!(oX >= QUAL_MIN_ODDS) || oX <= r) continue;
+        const covers = group.filter((x) => x !== X).map((x) => ({ key: x, ...(bestPrice(books, x, book) || {}) }));
+        if (covers.some((c) => !c.odds)) continue;
+        const cs = covers.map((c) => ({ ...c, stake: round2(amount * (oX - r) / c.odds) }));
+        const cost = cs.reduce((t, c) => t + c.stake, 0);
+        plans.push({ m, X, oX, covers: cs, cost, profit: round2(amount * (oX - 1) - cost) });
+      }
+    }
+  }
+  return plans.sort((a, b) => b.profit - a.profit);
+}
+
+const matchLine = (m) => `${sportIcon(m) ? `${sportIcon(m)} ` : ""}${esc(m.home)} – ${esc(m.away)} · ${esc(fmtShort.format(new Date(m.kickoff)))}`;
+const betLine = (n, book, stake, label, o, note = "") => `<div class="leg"><span><b>${n}.</b> Chez <b>${esc(book)}</b> : misez <b class="num">${eur(stake)}</b>${note} sur <b>${esc(label)}</b></span><span class="num">${odd(o)}</span></div>`;
+
+function gainPlanBlock() {
+  const bonus = loadBonus();
+  const entries = FR_BOOKS.filter((b) => bonus[b]?.type).map((b) => [b, bonus[b]]);
+  const earned = entries.reduce((t, [, x]) => t + (x.gain || 0), 0);
+  const ctx = state.planCtx = {};
+  let html = `<div class="row" style="justify-content:space-between;align-items:baseline;margin:4px 0 8px">
+      <span style="font-size:19px;font-weight:750">💰 Plan de gain</span>
+      ${entries.length ? `<span class="pill ${earned >= 0 ? "" : "neutral"}">Bilan ${earned >= 0 ? "+" : ""}${eur(earned)}</span>` : ""}</div>`;
+
+  // 1. Bets waiting for their result
+  for (const [book, x] of entries.filter(([, e]) => e.stage === "waiting" && e.bet)) {
+    const b = x.bet;
+    const score = state.results[b.matchId];
+    const known = score ? outcomeWon(b.X, score[0], score[1]) : null;
+    const hint = known == null ? "" : `<p class="small" style="margin:6px 0 0">Score connu ${score[0]}-${score[1]} : le pari chez ${esc(book)} a <b>${known ? "gagné" : "perdu"}</b>.</p>`;
+    const started = new Date(b.kickoff) <= new Date();
+    html += `<div class="card"><div class="match-head"><span>${esc(book)} · en attente</span><span class="num">${esc(fmtShort.format(new Date(b.kickoff)))}</span></div>
+      <div style="margin:4px 0">${esc(b.home)} – ${esc(b.away)} : <b>${esc(b.label)}</b> à ${odd(b.oX)} chez ${esc(book)}</div>
+      ${started ? `<div class="small">Après le match : ce pari a-t-il gagné ?</div>${hint}
+        <div class="row" style="margin-top:8px"><button class="btn small good" data-plan="won" data-book="${esc(book)}">Gagné</button>
+        <button class="btn small bad" data-plan="lost" data-book="${esc(book)}">Perdu${x.type === "refund_fb" ? " (freebet reçu)" : " (remboursé)"}</button></div>`
+        : `<div class="muted small">Rien à faire avant la fin du match.</div>`}</div>`;
+  }
+
+  // 2. The next action: a freebet to convert first, then a qualifying bet
+  const fb = entries.find(([, e]) => e.stage === "freebet");
+  const qual = entries.find(([, e]) => e.stage === "qualify");
+  if (fb) {
+    const [book, x] = fb;
+    const p = freebetPlans(book, x.amount)[0];
+    if (p) {
+      ctx.fb = { book, p };
+      html += `<div class="card"><div class="match-head"><span>Étape du jour · convertir le freebet ${esc(book)}</span><span class="pill">+${eur(p.profit)} garantis</span></div>
+        <div style="font-weight:650;margin:4px 0">${matchLine(p.m)}</div>
+        ${betLine(1, book, x.amount, pickLabel(p.m, p.X), p.oX, " de <b>freebet</b>")}
+        ${p.covers.map((c, i) => betLine(i + 2, c.book, c.stake, pickLabel(p.m, c.key), c.odds)).join("")}
+        <p class="small" style="margin:8px 0 4px">Quel que soit le résultat, vous gagnez <b>${eur(p.profit)}</b> en argent réel.</p>
+        <p class="muted small" style="margin:0 0 6px">Argent à avancer : ${eur(p.covers.reduce((t, c) => t + c.stake, 0))}, rendu après le match.</p>
+        <div class="row" style="justify-content:space-between"><span class="muted small">Vérifiez les cotes avant de miser.</span>
+          <button class="btn small" data-plan="fbdone">C'est fait</button></div></div>`;
+    } else {
+      html += `<div class="card small">Freebet ${esc(book)} de ${eur(x.amount)} à convertir : pas de match couvrable pour l'instant (il faut des cotes chez ${esc(book)} et un compte chez un autre bookmaker). Revenez après le prochain relevé des cotes.</div>`;
+    }
+  } else if (qual) {
+    const [book, x] = qual;
+    const r = x.type === "refund_cash" ? CASH_VALUE : FB_VALUE;
+    const p = qualifyingPlans(book, x.amount, r)[0];
+    if (p) {
+      ctx.qual = { book, p };
+      const lost = round2(x.amount * (p.oX - r) - x.amount - p.cost);
+      html += `<div class="card"><div class="match-head"><span>Étape du jour · bonus ${esc(book)}</span><span class="pill ${p.profit >= 0 ? "" : "neutral"}">${p.profit >= 0 ? "+" : ""}${eur(p.profit)} prévus</span></div>
+        <div style="font-weight:650;margin:4px 0">${matchLine(p.m)}</div>
+        ${betLine(1, book, x.amount, pickLabel(p.m, p.X), p.oX, " (votre 1er pari)")}
+        ${p.covers.map((c, i) => betLine(i + 2, c.book, c.stake, pickLabel(p.m, c.key), c.odds)).join("")}
+        <p class="small" style="margin:8px 0 4px">Si le pari ${esc(book)} gagne : <b>${eur(p.profit)}</b> tout de suite. S'il perd : ${eur(lost)} tout de suite + ${x.type === "refund_fb" ? `un freebet de ${eur(x.amount)} que l'app vous fera convertir (≈ ${eur(x.amount * r)})` : `${eur(x.amount)} remboursés`}.</p>
+        <p class="muted small" style="margin:0 0 6px">Argent à avancer : ${eur(x.amount + p.cost)} au total, rendu après le match.</p>
+        <div class="row" style="justify-content:space-between"><span class="muted small">Vérifiez les cotes et la cote minimale de l'offre.</span>
+          <button class="btn small" data-plan="qualdone">C'est fait</button></div></div>`;
+    } else {
+      html += `<div class="card small">Bonus ${esc(book)} : pas de match couvrable pour l'instant (cote ≥ ${odd(QUAL_MIN_ODDS)} chez ${esc(book)} + un compte chez un autre bookmaker). Revenez après le prochain relevé des cotes.</div>`;
+    }
+  } else if (!entries.some(([, e]) => e.stage === "waiting")) {
+    html += `<div class="card small">${entries.length
+      ? "✓ Tous vos bonus sont convertis. Ajoutez le prochain (freebet, promo, offre de bienvenue) ci-dessous."
+      : "Les bookmakers offrent des bonus (1er pari remboursé, freebets). L'app les transforme en argent réel <b>quel que soit le résultat</b> : chaque pari est couvert chez un autre bookmaker. Indiquez vos bonus ci-dessous, l'app vous dit quoi miser et où."}</div>`;
+  }
+
+  // 3. Bonus list
+  const rows = FR_BOOKS.map((b) => {
+    const x = bonus[b] || {};
+    const st = !x.type ? "" : x.stage === "done" ? `✓ fait${x.gain ? ` (${x.gain >= 0 ? "+" : ""}${eur(x.gain)})` : ""} <button class="mini" data-plan="again" data-book="${b}">Nouveau</button>`
+      : x.stage === "waiting" ? "en attente" : x.stage === "freebet" ? "freebet à convertir" : "à jouer";
+    return `<div class="row" style="padding:6px 0;border-top:1px solid var(--line);flex-wrap:wrap;gap:6px">
+      <b style="width:74px">${b}</b>
+      <select data-bonus="${b}" data-field="type" style="flex:1;min-width:150px"><option value="">Pas de bonus</option>
+        ${Object.entries(BONUS_TYPES).map(([k, v]) => `<option value="${k}" ${x.type === k ? "selected" : ""}>${v}</option>`).join("")}</select>
+      <input data-bonus="${b}" data-field="amount" inputmode="decimal" style="width:64px" value="${x.amount ?? ""}" placeholder="€">
+      <span class="muted small" style="width:100%">${st}</span></div>`;
+  }).join("");
+  html += `<details id="bonusSetup" class="card" ${!entries.length || store.get("bonusOpen", false) ? "open" : ""}>
+    <summary><b>Mes bonus</b> <span class="muted small">offres de bienvenue, freebets</span></summary>
+    <p class="muted small">Recopiez l'offre affichée par le bookmaker (montant maximum). Pour couvrir, il faut un compte chez au moins un autre bookmaker (Réglages → Mes bookmakers). Les sommes de couverture restent bloquées jusqu'au match.</p>
+    ${rows}</details>`;
+  return html;
 }
 
 /* ------------------------------------------------------------------ betting assistant */
@@ -969,6 +1101,8 @@ function viewPicks() {
   const chipsWin = Object.entries(WINDOWS).map(([k, v]) => `<button class="chip ${k === win ? "active" : ""}" data-window="${k}">${v}</button>`).join("");
   let html = limitBanner() + `<div class="chips">${chipsWin}</div>`;
 
+  html += gainPlanBlock();
+  html += `<h2 style="margin-top:18px">Paris au-dessus du juste prix</h2>`;
   html += assistantBlock(legs, win);
 
   // Everything else stays out of the way: one closed block at the bottom.
@@ -1183,6 +1317,8 @@ document.addEventListener("click", (e) => {
   const card = e.target.closest("[data-match]");
   if (card && !e.target.closest("button")) return openDetail(card.dataset.match);
   if (e.target.id === "sheetBackdrop") return closeDetail();
+  const planBtn = e.target.closest("[data-plan]");
+  if (planBtn) return planAction(planBtn.dataset.plan, planBtn.dataset.book);
   const fbPlay = e.target.closest("[data-fbplay]");
   if (fbPlay) {
     const p = state.fbPlans?.[Number(fbPlay.dataset.fbplay)];
@@ -1191,7 +1327,7 @@ document.addEventListener("click", (e) => {
     const book = store.get("fbBook", "Winamax");
     const base = { matchId: p.m.id, league: p.m.league, kickoff: p.m.kickoff, home: p.m.home, away: p.m.away, status: "pending" };
     const now = Date.now();
-    const lab = (k) => MARKETS.find((x) => x.key === k).label;
+    const lab = (k) => pickLabel(p.m, k);
     state.bets.unshift({ ...base, id: `${now}`, market: p.X, label: lab(p.X), book, odds: p.oX, stake: amount, freebet: true,
       prob: p.m.prob[p.X], ev: p.m.prob[p.X] * (p.oX - 1), createdAt: new Date().toISOString() });
     p.covers.forEach((c, i) => state.bets.unshift({ ...base, id: `${now + i + 1}`, market: c.key, label: `${lab(c.key)} (couverture)`, book: c.book,
@@ -1339,6 +1475,28 @@ document.addEventListener("change", (e) => {
     }
     return;
   }
+  const bBook = e.target.dataset?.bonus;
+  if (bBook) {
+    const bonus = loadBonus();
+    const x = bonus[bBook] || { gain: 0 };
+    if (e.target.dataset.field === "type") {
+      if (!e.target.value && !x.gain) delete bonus[bBook];
+      else {
+        x.type = e.target.value || null;
+        x.stage = x.type === "freebet" ? "freebet" : x.type ? "qualify" : "done";
+        x.bet = null;
+        x.amount = x.amount || 10;
+        bonus[bBook] = x;
+      }
+    } else {
+      const v = parseFloat(String(e.target.value).replace(",", "."));
+      if (!(v > 0)) return;
+      x.amount = v;
+      bonus[bBook] = x;
+    }
+    saveBonus(bonus);
+    return render();
+  }
   if (e.target.id === "ratingsLeague") { store.set("ratingsLeague", e.target.value); return render(); }
   if (e.target.id === "comboOdds") { store.set("comboOdds", e.target.value.trim()); return render(); }
   if (e.target.id === "fbBook") { store.set("fbBook", e.target.value); return render(); }
@@ -1369,9 +1527,34 @@ document.addEventListener("change", (e) => {
   }
 });
 
+function planAction(act, book) {
+  const bonus = loadBonus();
+  const ctx = state.planCtx || {};
+  if (act === "qualdone" && ctx.qual) {
+    const { book: b, p } = ctx.qual;
+    Object.assign(bonus[b], { stage: "waiting", bet: { matchId: p.m.id, home: p.m.home, away: p.m.away, kickoff: p.m.kickoff,
+      X: p.X, label: pickLabel(p.m, p.X), oX: p.oX, cost: p.cost } });
+  } else if (act === "fbdone" && ctx.fb) {
+    const { book: b, p } = ctx.fb;
+    Object.assign(bonus[b], { stage: "done", gain: round2((bonus[b].gain || 0) + p.profit) });
+  } else if ((act === "won" || act === "lost") && bonus[book]?.bet) {
+    const x = bonus[book];
+    const A = x.amount;
+    const r = x.type === "refund_cash" ? 1 : 0;   // a freebet is counted when converted
+    const cash = act === "won" ? A * (x.bet.oX - 1) - x.bet.cost
+      : A * (x.bet.oX - (x.type === "refund_cash" ? CASH_VALUE : FB_VALUE)) - A - x.bet.cost + r * A;
+    Object.assign(x, { gain: round2((x.gain || 0) + cash), stage: act === "lost" && x.type === "refund_fb" ? "freebet" : "done", bet: null });
+  } else if (act === "again" && bonus[book]) {
+    bonus[book].stage = bonus[book].type === "freebet" ? "freebet" : "qualify";
+  } else return;
+  saveBonus(bonus);
+  render();
+}
+
 /* Remember whether "Autres outils" is open, so re-renders inside it do not fold it back. */
 document.addEventListener("toggle", (e) => {
   if (e.target.id === "moreTools") store.set("toolsOpen", e.target.open);
+  if (e.target.id === "bonusSetup") store.set("bonusOpen", e.target.open);
 }, true);
 
 /* Boosted odds: live verdict while typing, without re-rendering (keeps the keyboard open). */
