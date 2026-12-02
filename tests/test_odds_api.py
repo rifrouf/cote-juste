@@ -65,11 +65,11 @@ class FakeApi:
             body = [{"commence_time": self.kickoff}] if any(s in url for s in self.soon) else []
             return httpx.Response(200, json=body, request=httpx.Request("GET", url))
         self.calls.append(url)
-        assert params["markets"] == "h2h,totals"
+        assert params["markets"] == ("h2h" if "basketball" in url else "h2h,totals")
         # 7 bookmakers <= 10 = one region: Pinnacle and Betfair cost no extra credit.
         assert params["bookmakers"] == "winamax_fr,betclic_fr,unibet_fr,pmu_fr,netbet_fr,pinnacle,betfair_ex_eu"
         assert "regions" not in params
-        self.remaining -= 2
+        self.remaining -= len(params["markets"].split(","))
         body = [EVENT] if "ligue_one" in url else []
         return httpx.Response(self.status, json=body, headers={"x-requests-remaining": str(self.remaining)},
                               request=httpx.Request("GET", url))
@@ -85,7 +85,7 @@ def test_fetch_prices_only_leagues_playing_soon(tmp_path, monkeypatch) -> None:
     monkeypatch.delenv("ODDS_API_LEAGUES", raising=False)
 
     first = odds_api.fetch(api_key="k", now=AT(1, 10), force=False, cache_path=cache, event="schedule")
-    assert len(api.events) == 8 and len(api.calls) == 2            # 8 free checks, 2 leagues priced
+    assert len(api.events) == 9 and len(api.calls) == 2            # 9 free checks, 2 leagues priced
     assert set(first["league_fetched_at"]) == {"F1", "E0"} and "F1" in first["leagues"]
     assert first["spent"] == {"date": "2026-12-01", "credits": 4}
 
@@ -206,3 +206,35 @@ def test_clv_study_judges_by_closing_line(tmp_path) -> None:
     assert s["bets"] == 20 and s["clv"] > 0.05   # closing price unchanged: the edge was real here
     top = [b for b in out["references"]["Pinnacle"]["buckets"] if b["shown"] > 0.05][0]
     assert top["closing"] == top["shown"]  # unchanged closing price -> CLV equals shown edge
+
+
+def test_nba_costs_one_credit_and_parses_two_way_odds(tmp_path, monkeypatch) -> None:
+    cache = tmp_path / "odds.json"
+    monkeypatch.setattr(httpx, "get", api := FakeApi(remaining=100, soon=("basketball_nba",)))
+    monkeypatch.setenv("ODDS_API_LEAGUES", "F1,NBA")
+    out = odds_api.fetch(api_key="k", now=AT(1, 10), force=False, cache_path=cache, event="schedule")
+    assert api.calls == ["https://api.the-odds-api.com/v4/sports/basketball_nba/odds"]
+    assert out["spent"]["credits"] == 1
+    ev = odds_api.parse_event({"home_team": "Boston Celtics", "away_team": "Miami Heat", "commence_time": "x",
+                               "bookmakers": [{"key": "pinnacle", "markets": [{"key": "h2h", "outcomes": [
+                                   {"name": "Boston Celtics", "price": 1.45}, {"name": "Miami Heat", "price": 2.85}]}]}]})
+    assert ev["books"]["pinnacle"] == {"home": 1.45, "away": 2.85, "updated": ""}
+
+
+def test_nba_events_use_pinnacle_fair_price() -> None:
+    from predictor import build
+
+    now = datetime(2026, 12, 2, 15, 0, tzinfo=timezone.utc)
+    odds = {"league_fetched_at": {"NBA": "2026-12-02T14:23:00+00:00"}, "leagues": {"NBA": [
+        {"home_team": "Boston Celtics", "away_team": "Miami Heat", "commence_time": "2026-12-03T00:30:00Z",
+         "books": {"pinnacle": {"home": 1.45, "away": 2.85, "updated": "2026-12-02T14:20:00Z"},
+                   "winamax_fr": {"home": 1.40, "away": 3.30, "updated": "2026-12-02T14:21:00Z"}}},
+        {"home_team": "Past", "away_team": "Game", "commence_time": "2026-12-02T01:00:00Z",
+         "books": {"pinnacle": {"home": 1.5, "away": 2.6}, "winamax_fr": {"home": 1.5, "away": 2.6}}},
+    ]}}
+    events = build._other_sport_events(odds, now)
+    assert len(events) == 1                                   # past game dropped
+    e = events[0]
+    assert e["league"] == "NBA" and e["advice"] == {"1x2": True, "ou": False}
+    assert abs(e["prob"]["home"] + e["prob"]["away"] - 1) < 1e-3
+    assert e["prob"]["away"] * 3.30 - 1 > 0.05                # Winamax 3.30 beats Pinnacle's fair price

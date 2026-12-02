@@ -51,7 +51,7 @@ jobs:
         env:
           # Free key from the-odds-api.com, stored in Settings > Secrets and variables > Actions.
           ODDS_API_KEY: ${{ secrets.ODDS_API_KEY }}
-          # Manual "Run workflow" forces a fresh odds fetch (costs 16 credits of the 500/month).
+          # Manual "Run workflow" forces a fresh odds fetch (costs 17 credits of the 500/month: 8 football leagues x 2 + NBA x 1).
           ODDS_API_FORCE: ${{ github.event_name == 'workflow_dispatch' && '1' || '' }}
         run: python -m predictor.build
 

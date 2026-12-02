@@ -47,14 +47,22 @@ SPORT_KEYS = {
     "D2": "soccer_germany_bundesliga2", "N1": "soccer_netherlands_eredivisie", "B1": "soccer_belgium_first_div",
     "P1": "soccer_portugal_primeira_liga", "T1": "soccer_turkey_super_league", "G1": "soccer_greece_super_league",
     "SC0": "soccer_spl",
+    "NBA": "basketball_nba",
 }
-DEFAULT_LEAGUES = ("F1", "F2", "E0", "SP1", "I1", "D1", "P1", "N1")
+# Other sports: no model, the assistant compares French prices with Pinnacle's fair price only.
+OTHER_SPORTS = {"NBA": ("NBA", "🏀")}
+MARKETS_BY_LEAGUE = {"NBA": ("h2h",)}   # winner only: 1 credit per pricing
+DEFAULT_LEAGUES = ("F1", "F2", "E0", "SP1", "I1", "D1", "P1", "N1", "NBA")
 MARKETS = ("h2h", "totals")
 CACHE_FILE = CACHE_DIR / "odds_api.json"
 EVENTS_URL = "https://api.the-odds-api.com/v4/sports/{sport}/events"   # free: no quota cost
 LOOKAHEAD_HOURS = 30.0    # price only leagues with a kick-off in the next 30 h (odds close to kick-off)
 REFRESH_HOURS = 6.0       # re-price a league at most every 6 h
 CREDIT_RESERVE = 10       # never spend the last credits of the month
+
+
+def _markets(league: str) -> tuple[str, ...]:
+    return MARKETS_BY_LEAGUE.get(league, MARKETS)
 
 
 def configured_leagues() -> list[str]:
@@ -120,7 +128,7 @@ def _allowance(cache: dict, now: datetime) -> int:
     quiet weekdays leave more for weekends)."""
     remaining = cache.get("remaining")
     if remaining is None:
-        return len(MARKETS) * len(DEFAULT_LEAGUES)
+        return sum(len(_markets(lg)) for lg in DEFAULT_LEAGUES)
     try:
         rem = int(float(remaining))
     except (TypeError, ValueError):
@@ -189,8 +197,9 @@ def fetch(api_key: str | None = None, now: datetime | None = None, force: bool |
 
     result = {**cache, "leagues": dict(cache.get("leagues") or {}),
               "league_fetched_at": dict(cache.get("league_fetched_at") or {}), "errors": []}
-    cost, spent = len(MARKETS), 0
+    spent = 0
     for league in targets:
+        cost = len(_markets(league))
         if budget is not None and spent + cost > budget:
             result["errors"].append("budget du jour atteint : championnats suivants au prochain relevé")
             break
@@ -201,7 +210,7 @@ def fetch(api_key: str | None = None, now: datetime | None = None, force: bool |
         try:
             response = httpx.get(
                 API_URL.format(sport=SPORT_KEYS[league]),
-                params={"bookmakers": ",".join(ALL_BOOKS), "markets": ",".join(MARKETS),
+                params={"bookmakers": ",".join(ALL_BOOKS), "markets": ",".join(_markets(league)),
                         "oddsFormat": "decimal", "dateFormat": "iso"},
                 headers={"x-api-key": api_key},
                 timeout=timeout,

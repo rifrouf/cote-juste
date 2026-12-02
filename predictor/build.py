@@ -116,6 +116,42 @@ def _advice(m: dict) -> dict:
     return {"1x2": True, "ou": bool(pin.get("over25") and pin.get("under25"))}
 
 
+def _other_sport_events(odds: dict, now: datetime) -> list[dict]:
+    """NBA and other sports without a model: Pinnacle's margin-free price is the probability and the
+    French bookmakers are compared with it, under the same advice rules as football."""
+    out = []
+    for league in odds_api.OTHER_SPORTS:
+        fetched_at = (odds.get("league_fetched_at") or {}).get(league) or odds.get("fetched_at")
+        for ev in (odds.get("leagues") or {}).get(league, []):
+            try:
+                kick = _iso(ev["commence_time"])
+            except (KeyError, TypeError, ValueError):
+                continue
+            if kick <= now:
+                continue
+            books = ev.get("books") or {}
+            french = {odds_api.BOOKMAKERS[k]: v for k, v in books.items() if k in odds_api.BOOKMAKERS}
+            sharp = {odds_api.SHARP_BOOKS[k]: v for k, v in books.items() if k in odds_api.SHARP_BOOKS}
+            pin = sharp.get("Pinnacle") or {}
+            h, a = pin.get("home"), pin.get("away")
+            if not french or not all(isinstance(x, (int, float)) and x > 1 for x in (h, a)):
+                continue
+            if not -0.03 <= 1 / h + 1 / a - 1 <= 0.10:
+                continue
+            ph, pa = implied_pair(h, a)
+            m = {
+                "id": f"{league}:{kick.date().isoformat()}:{ev['home_team']}:{ev['away_team']}",
+                "league": league, "sport": league, "kickoff": kick.isoformat(),
+                "home": ev["home_team"], "away": ev["away_team"],
+                "prob": {"home": _r(ph), "away": _r(pa)}, "market": {"home": _r(ph), "away": _r(pa)},
+                "reference_source": "Pinnacle", "reference_at": pin.get("updated") or None,
+                "french_odds": {"fetched_at": fetched_at, "books": french}, "sharp_odds": sharp,
+            }
+            m["advice"] = {**_advice(m), "ou": False}
+            out.append(m)
+    return sorted(out, key=lambda m: m["kickoff"])
+
+
 def _use_french_consensus(m: dict, w_1x2: float, w_ou: float) -> bool:
     """No sharp odds but French bookmakers' odds known: use their margin-free median as the
     market reference (much more reliable than the model alone, see backtest)."""
@@ -289,12 +325,14 @@ def build(skip_backtest: bool = False, with_news: bool = True, with_schedule: bo
     french_reference = sum(_use_french_consensus(m, w_1x2, w_ou) for m in matches_out)
     for m in matches_out:
         m["advice"] = _advice(m)
+    other_events = _other_sport_events(french, datetime.now(timezone.utc))
 
     generated_at = datetime.now(timezone.utc).isoformat()
     payload = {
         "generated_at": generated_at,
         "weights": {"model_1x2": w_1x2, "model_ou25": w_ou},
-        "leagues": {code: {"name": name, "flag": flag} for code, (name, flag) in LEAGUES.items()},
+        "leagues": {code: {"name": name, "flag": flag}
+                    for code, (name, flag) in {**LEAGUES, **odds_api.OTHER_SPORTS}.items()},
         "reference_odds_published": client.fixtures_published_at(),
         "french_odds": {
             "fetched_at": french.get("fetched_at"),
@@ -303,6 +341,7 @@ def build(skip_backtest: bool = False, with_news: bool = True, with_schedule: bo
             "leagues": sorted((french.get("leagues") or {}).keys()),
         },
         "matches": matches_out,
+        "other_events": other_events,
     }
     (SITE_DATA_DIR / "predictions.json").write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
     tables = {
@@ -332,6 +371,8 @@ def build(skip_backtest: bool = False, with_news: bool = True, with_schedule: bo
         "matches_with_french_odds": french_count,
         "matches_with_sharp_reference": sharp_reference,
         "matches_with_advice": sum(1 for m in matches_out if m["advice"]["1x2"]),
+        "other_events": len(other_events),
+        "other_events_with_advice": sum(1 for m in other_events if m["advice"]["1x2"]),
         "matches_with_french_reference": french_reference,
         "odds_api_remaining": french.get("remaining"),
         "odds_api_errors": french.get("errors", []),

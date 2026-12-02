@@ -161,8 +161,15 @@ function outcomeWon(market, hg, ag) {
 /* Closing line value: until kick-off, keep the latest fair probability of each pending bet.
    CLV = odds taken x latest fair probability - 1. Positive on average = you beat the market,
    the most reliable sign (used by professionals) that a method works, long before results do. */
+/* Football matches + other sports (NBA: Pinnacle fair price only, no model). */
+const allEvents = () => [...state.data.matches, ...(state.data.other_events || [])];
+const pickLabel = (m, key) => m.sport && (key === "home" || key === "away")
+  ? `Victoire ${key === "home" ? m.home : m.away}`
+  : MARKETS.find((x) => x.key === key).label;
+const sportIcon = (m) => (m.sport && state.data.leagues?.[m.sport]?.flag) || "";
+
 function updateClv() {
-  const byId = new Map(state.data.matches.map((m) => [m.id, m]));
+  const byId = new Map(allEvents().map((m) => [m.id, m]));
   const now = Date.now();
   let changed = false;
   for (const bet of state.bets) {
@@ -650,7 +657,7 @@ function estOdds(m, key) {
 
 function dayLegs(win) {
   const legs = [];
-  for (const m of state.data.matches) {
+  for (const m of allEvents()) {
     if (!m.market || !inWindow(m, win)) continue; // model-only matches never feed advice (audit)
     for (const key of LEG_MARKETS) {
       const p = m.prob[key];
@@ -691,7 +698,7 @@ function bestCombo(legs, target, minLegs = 1) {
 }
 
 function ticketText(c) {
-  const lines = c.legs.map((l, i) => `${i + 1}) ${l.m.home} – ${l.m.away} (${fmtShort.format(new Date(l.m.kickoff))}) : ${MARKETS.find((x) => x.key === l.key).label} @ ${odd(l.o)}`);
+  const lines = c.legs.map((l, i) => `${i + 1}) ${l.m.home} – ${l.m.away} (${fmtShort.format(new Date(l.m.kickoff))}) : ${pickLabel(l.m, l.key)} @ ${odd(l.o)}`);
   return `Ticket Cote Juste\n${lines.join("\n")}\nCote totale ≈ ${odd(c.odds)} · ${pct(c.prob)} de chances`;
 }
 
@@ -701,13 +708,13 @@ function logTicket(c, odds, stake) {
     const l = c.legs[0];
     state.bets.unshift({
       id: `${Date.now()}`, matchId: l.m.id, league: l.m.league, kickoff: l.m.kickoff, home: l.m.home, away: l.m.away,
-      market: l.key, label: MARKETS.find((x) => x.key === l.key).label, book: l.real ? l.src : undefined,
+      market: l.key, label: pickLabel(l.m, l.key), book: l.real ? l.src : undefined,
       odds, stake, prob: l.p, ev: l.p * odds - 1, status: "pending", createdAt: now,
     });
   } else {
     state.bets.unshift({
       id: `${Date.now()}`, matchId: null, league: null, kickoff: c.legs.map((l) => l.m.kickoff).sort().at(-1),
-      legs: c.legs.map((l) => ({ matchId: l.m.id, home: l.m.home, away: l.m.away, market: l.key, label: MARKETS.find((x) => x.key === l.key).label, o: l.o })),
+      legs: c.legs.map((l) => ({ matchId: l.m.id, home: l.m.home, away: l.m.away, market: l.key, label: pickLabel(l.m, l.key), o: l.o })),
       label: `Combiné ×${c.legs.length}`, odds, stake, prob: c.prob, ev: c.prob * odds - 1, status: "pending", createdAt: now,
     });
   }
@@ -721,7 +728,7 @@ function comboCard(c, title, id) {
   const gain = stake * (c.odds - 1);
   return `<div class="card" id="${id}">
     <div class="row" style="justify-content:space-between"><b>${title}</b><span class="pill ${value ? "" : "neutral"}">${pct(c.prob)} de chances</span></div>
-    ${c.legs.map((l) => `<div class="leg"><span>${esc(l.m.home)} – ${esc(l.m.away)}<br><span class="muted small">${esc(MARKETS.find((x) => x.key === l.key).label)} · ${pct(l.p)} · ${fmtShort.format(new Date(l.m.kickoff))}</span></span>
+    ${c.legs.map((l) => `<div class="leg"><span>${esc(l.m.home)} – ${esc(l.m.away)}<br><span class="muted small">${esc(pickLabel(l.m, l.key))} · ${pct(l.p)} · ${fmtShort.format(new Date(l.m.kickoff))}</span></span>
       <span class="num" style="text-align:right">${odd(l.o)}<br><span class="muted small">${esc(l.src)}</span></span></div>`).join("")}
     <div class="row" style="justify-content:space-between;margin-top:8px"><span>Cote totale ${c.legs.some((l) => !l.real) ? "estimée" : ""}</span><b class="num">${odd(c.odds)}</b></div>
     <div class="row" style="justify-content:space-between"><span>Cote juste (sans marge)</span><span class="num">${odd(1 / c.prob)}</span></div>
@@ -892,11 +899,11 @@ function assistantBlock(legs, win) {
   }
   let html = `<div style="font-size:19px;font-weight:750;margin:4px 0 8px">✅ ${toPlay.length} pari${toPlay.length > 1 ? "s" : ""} à jouer ${esc(when)}</div>`;
   html += toPlay.map((l, i) => {
-    const mk = MARKETS.find((x) => x.key === l.key);
     const k = new Date(l.m.kickoff);
-    return `<article class="card" data-match="${esc(l.m.id)}">
-      <div class="match-head"><span>${esc(l.m.home)} – ${esc(l.m.away)}</span><span class="num">${esc(fmtShort.format(k))}</span></div>
-      <div style="font-size:17px;font-weight:750;margin:6px 0 2px">${esc(mk.label)}</div>
+    const icon = sportIcon(l.m);
+    return `<article class="card"${l.m.sport ? "" : ` data-match="${esc(l.m.id)}"`}>
+      <div class="match-head"><span>${icon ? `${icon} ` : ""}${esc(l.m.home)} – ${esc(l.m.away)}</span><span class="num">${esc(fmtShort.format(k))}</span></div>
+      <div style="font-size:17px;font-weight:750;margin:6px 0 2px">${esc(pickLabel(l.m, l.key))}</div>
       <div style="font-size:15px">chez <b>${esc(l.src)}</b> · cote <b class="num">${odd(l.o)}</b> · mise <b class="num">${eur(stakes[i])}</b></div>
       <div class="row" style="justify-content:space-between;margin-top:8px">
         <span class="muted small">${pct(l.p)} de chances · seulement si cote ≥ ${odd(minOdds(l.p))}</span>
